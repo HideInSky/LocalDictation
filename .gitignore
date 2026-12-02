@@ -1,0 +1,15 @@
+# 编译产物（安装包 zip 放在 Releases 里，不进仓库）
+build/
+# sherpa-onnx 运行库，build.sh 会自动下载（142 MB）
+vendor/
+
+# 系统和编辑器
+.DS_Store
+.vscode/
+.idea/
+.claude/
+*.swp
+
+# 下载一半的文件、日志
+*.part
+*.log
