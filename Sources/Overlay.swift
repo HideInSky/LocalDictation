@@ -81,7 +81,7 @@ final class WaveView: NSView {
 // MARK: - 浮窗
 
 @MainActor
-final class Overlay {
+final class Overlay: NSObject {
     private let panel: NSPanel
     private let shadowHost = NSView()
     private let glass = NSVisualEffectView()
@@ -95,7 +95,7 @@ final class Overlay {
     private var listening = false
     private var visible = false
 
-    init() {
+    override init() {
         panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 200, height: 120),
                         styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: true)
         panel.isFloatingPanel = true
@@ -107,6 +107,7 @@ final class Overlay {
         panel.hidesOnDeactivate = false
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        super.init()
 
         let root = NSView()
         root.wantsLayer = true
@@ -168,10 +169,13 @@ final class Overlay {
         present()
 
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.wave.step() }
-        }
+        // 用 target/selector 的定时器：每秒 60 次，不走 Swift 并发的主线程检查（那个检查在高频下会崩）
+        let t = Timer(timeInterval: 1.0 / 60, target: self, selector: #selector(tick), userInfo: nil, repeats: true)
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
     }
+
+    @objc private func tick() { wave.step() }
 
     func level(_ v: Float) {
         guard listening else { return }
@@ -254,7 +258,7 @@ final class Overlay {
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
             panel.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
-            MainActor.assumeIsolated {
+            Task { @MainActor in
                 guard let self, !self.visible else { return }
                 self.panel.orderOut(nil)
             }
@@ -287,6 +291,8 @@ final class Overlay {
         glass.frame = shadowHost.bounds
         glass.maskImage = Self.mask(radius: radius)
         tint.frame = glass.bounds
+        tint.layer?.cornerRadius = radius // 压暗层也裁成圆角，四个角外面什么都没有
+        tint.layer?.masksToBounds = true
     }
 
     private func present() {

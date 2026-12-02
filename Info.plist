@@ -6,6 +6,8 @@
 	<string>本地听写</string>
 	<key>CFBundleExecutable</key>
 	<string>LocalDictation</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.localdictation.app</string>
 	<key>CFBundleName</key>

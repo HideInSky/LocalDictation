@@ -1,5 +1,7 @@
 # 本地听写
 
+<img src="Resources/AppIcon.png" width="128" alt="本地听写图标">
+
 在 Mac 上任何地方按 **⌃⌥Space**（Control + Option + 空格）开始说话，说的话会直接打进当前光标所在的 App：Obsidian、微信、备忘录、浏览器都行。
 
 - **免费、离线**：语音识别和文字整理全部在你自己的 Mac 上运行，声音和文字都不会上传。
@@ -16,10 +18,12 @@
 | 说完按 **Enter**，或再按一下 ⌃⌥Space | 停止，整段文字一次性输入到光标所在的输入框 |
 | 按 Esc | 取消，这次说的都不要 |
 | 按住 ⌃⌥Space 说话 | 松开就停止并输入（对讲机模式） |
-| 点菜单栏的麦克风图标 | 选识别引擎、选纠错模型、添加词、复制上次听写的文字、下载模型 |
+| 点菜单栏的图标（麦克风 + 两行字） | 选识别引擎、纠错模型、麦克风，添加词，复制上次听写的文字，下载/卸载模型，退出 |
 
 - 光标不在输入框里（比如在桌面、在看网页）时，文字会放进剪贴板，按 ⌘V 粘贴。
 - 听写期间 Enter 和 Esc 归本地听写用，不会把聊天消息发出去；结束后马上还给其他 App。
+- **麦克风**：默认跟随系统的输入设备；插着好几个麦克风（比如外接无线麦）时，在菜单「麦克风」里指定用哪个。
+- 没有退出快捷键，免得误按 ⌘Q 关掉；要退出，点菜单栏图标 →「退出本地听写」。
 - 说话时不显示识别出的字；长一点的话，停顿时会在后台先识别前面的部分，停止后很快就能输入。
 
 ## 模型怎么选
@@ -75,22 +79,22 @@
 **在国内**（从 Gitee 下载，快）：
 
 ```bash
-brew tap {{GE}}/tap https://gitee.com/{{GE}}/homebrew-tap.git && brew install --cask {{GE}}/tap/local-dictation && open -a 本地听写
+brew tap hideinsky/tap https://gitee.com/hideinsky/homebrew-tap.git && brew install --cask hideinsky/tap/local-dictation-cn && open -a 本地听写
 ```
 
 **在国外**（从 GitHub 下载）：
 
 ```bash
-brew install --cask {{GH}}/tap/local-dictation && open -a 本地听写
+brew install --cask HideInSky/tap/local-dictation && open -a 本地听写
 ```
 
 会顺便装好 AI 纠错要用的 [llama.cpp](https://github.com/ggml-org/llama.cpp)。还没有 Homebrew 的话，先按 [brew.sh](https://brew.sh) 装一个（国内可以用 [清华镜像的安装方法](https://mirrors.tuna.tsinghua.edu.cn/help/homebrew/)）。
 
-以后更新：`brew upgrade --cask local-dictation`
+以后更新：`brew upgrade --cask local-dictation-cn`（国内）或 `brew upgrade --cask local-dictation`（国外）
 
 ### 方式二：直接下载
 
-从 [Gitee 发行版](https://gitee.com/{{GE}}/LocalDictation/releases)（国内）或 [GitHub Releases](https://github.com/{{GH}}/LocalDictation/releases) 下载 `LocalDictation-x.y.z.zip`，解压后把 `本地听写.app` 拖进「应用程序」。
+从 [Gitee 发行版](https://gitee.com/hideinsky/LocalDictation/releases)（国内）或 [GitHub Releases](https://github.com/HideInSky/LocalDictation/releases) 下载 `LocalDictation-x.y.z.zip`，解压后把 `本地听写.app` 拖进「应用程序」。
 
 这个 App 没有付费的苹果开发者签名，第一次打开会被 macOS 拦下。在终端运行一次下面这行就好：
 
@@ -110,7 +114,7 @@ AI 纠错还需要 llama.cpp：`brew install llama.cpp`（第一次打开时，�
 
 第一次编译会自动下载 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 运行库（约 47 MB，放在 `vendor/`）。编译结果装在 `~/Applications/本地听写.app`，同时生成 `build/LocalDictation-x.y.z.zip`。
 
-发布新版本：改 `Info.plist` 里的版本号，运行 `scripts/release.sh <GitHub 用户名> <Gitee 用户名>`，会生成安装包和两份 Homebrew cask。
+发布新版本：改 `Info.plist` 里的版本号，运行 `scripts/release.sh HideInSky hideinsky`，会生成安装包，并更新旁边 `../homebrew-tap` 里的两份 cask（`local-dictation` 从 GitHub 下载，`local-dictation-cn` 从 Gitee 下载）。
 
 ## 第一次使用
 
@@ -122,7 +126,7 @@ AI 纠错还需要 llama.cpp：`brew install llama.cpp`（第一次打开时，�
 4. 需要 whisper.cpp 或 llama.cpp 时，会问你要不要用 [Homebrew](https://brew.sh) 安装；
 5. 下载中断没关系，再运行一次会从断点接着下。官方地址 huggingface.co 和国内镜像 hf-mirror.com 哪个快用哪个，都不用账号。
 
-以后想加模型或换模型：菜单栏图标 →「下载模型…」。
+以后想加、换或删模型：菜单栏图标 →「下载/卸载模型…」。已下载的模型旁边写着占多少硬盘，编号前加 `-` 就删除（比如 `-4` 删掉 Whisper，`2 -1` 下载 FireRed 快速版并删掉 SenseVoice），删之前会再确认一次。
 
 macOS 还会请求两个权限，都点允许：
 
@@ -167,7 +171,7 @@ Obsidian
 用 Homebrew 装的：
 
 ```bash
-brew uninstall --cask --zap local-dictation
+brew uninstall --cask --zap local-dictation-cn   # 国外装的把 -cn 去掉
 ```
 
 `--zap` 会连模型、词表、设置一起删掉。llama.cpp 不用了的话：`brew uninstall llama.cpp`。

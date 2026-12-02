@@ -1,6 +1,8 @@
 // 麦克风、断句、WAV
 
 import AVFoundation
+import CoreAudio
+import AudioToolbox
 
 /// 基于能量的断句：自适应底噪，连续 90 ms 有声开始一句，静音超过阈值结束；
 /// 句子越长越容易在短停顿处断开，超过上限强制断开。
@@ -97,12 +99,84 @@ final class Segmenter {
     }
 }
 
+// MARK: - 麦克风列表（CoreAudio）
+
+struct AudioInput: Equatable {
+    let id: AudioDeviceID
+    let uid: String
+    let name: String
+}
+
+enum AudioInputs {
+    /// 所有能录音的设备
+    static func all() -> [AudioInput] {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices,
+                                              mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size) == noErr else { return [] }
+        var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &ids) == noErr else { return [] }
+        return ids.compactMap { id in
+            guard inputChannels(id) > 0, let uid = string(id, kAudioDevicePropertyDeviceUID),
+                  let name = string(id, kAudioObjectPropertyName) else { return nil }
+            return AudioInput(id: id, uid: uid, name: name)
+        }
+    }
+
+    /// 系统设置里的默认输入设备
+    static func systemDefault() -> AudioInput? {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
+                                              mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var id = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &id) == noErr else { return nil }
+        return all().first { $0.id == id }
+    }
+
+    /// 这次听写要用的设备：用户在菜单里选过、而且现在还插着就用它，否则跟随系统默认
+    static func chosen() -> AudioInput? {
+        if let uid = Prefs.micUID, let d = all().first(where: { $0.uid == uid }) { return d }
+        return systemDefault()
+    }
+
+    private static func inputChannels(_ id: AudioDeviceID) -> Int {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreamConfiguration,
+                                              mScope: kAudioDevicePropertyScopeInput,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(id, &addr, 0, nil, &size) == noErr, size > 0 else { return 0 }
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { raw.deallocate() }
+        guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, raw) == noErr else { return 0 }
+        let list = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
+        return list.reduce(0) { $0 + Int($1.mNumberChannels) }
+    }
+
+    private static func string(_ id: AudioDeviceID, _ selector: AudioObjectPropertySelector) -> String? {
+        var addr = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var value: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &value) == noErr, let v = value else { return nil }
+        return v.takeRetainedValue() as String
+    }
+}
+
 final class Microphone {
-    private let engine = AVAudioEngine()
+    private var engine = AVAudioEngine()
 
     /// onSamples 在主线程上回调，给出 16 kHz 单声道 Float32。
     func start(onSamples: @escaping ([Float]) -> Void) throws {
+        engine = AVAudioEngine() // 每次重新建，换了麦克风也不会沿用旧设备的格式
         let input = engine.inputNode
+        if let device = AudioInputs.chosen(), let unit = input.audioUnit {
+            var id = device.id
+            let st = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                          &id, UInt32(MemoryLayout<AudioDeviceID>.size))
+            log("mic: \(device.name)\(st == noErr ? "" : " (switch failed \(st))")")
+        }
         let inFormat = input.outputFormat(forBus: 0)
         guard inFormat.sampleRate > 0,
               let outFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false),

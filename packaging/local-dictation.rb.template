@@ -1,4 +1,4 @@
-cask "local-dictation" do
+cask "{{TOKEN}}" do
   version "{{VERSION}}"
   sha256 "{{SHA256}}"
 
@@ -10,6 +10,8 @@ cask "local-dictation" do
 
   depends_on macos: :sonoma
   depends_on formula: "llama.cpp" # 本机纠错模型用
+
+  conflicts_with cask: "{{OTHER}}"
 
   app "本地听写.app"
 

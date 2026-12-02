@@ -247,17 +247,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         correctorsItem.setSubtitle(activeFits ? (active?.title ?? "") : "当前引擎下暂停")
         correctorsItem.submenu = correctors
         menu.addItem(correctorsItem)
+
+        // 麦克风：默认跟随系统；插着耳机又接了麦克风时，可以在这里固定用哪一个
+        let mics = NSMenu()
+        let inputs = AudioInputs.all()
+        let sysDefault = AudioInputs.systemDefault()
+        let pinned = Prefs.micUID.flatMap { uid in inputs.first { $0.uid == uid } }
+        let follow = NSMenuItem(title: "跟随系统默认", action: #selector(chooseMic(_:)), keyEquivalent: "")
+        follow.target = self
+        follow.state = pinned == nil ? .on : .off
+        if let d = sysDefault { follow.setSubtitle("现在是 \(d.name)") }
+        mics.addItem(follow)
+        mics.addItem(.separator())
+        for d in inputs {
+            let item = NSMenuItem(title: d.uid == sysDefault?.uid ? "\(d.name)（默认）" : d.name,
+                                  action: #selector(chooseMic(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = d.uid
+            item.state = pinned?.uid == d.uid ? .on : .off
+            mics.addItem(item)
+        }
+        if inputs.isEmpty { mics.addItem(withTitle: "没有找到麦克风", action: nil, keyEquivalent: "") }
+        let micItem = NSMenuItem(title: "麦克风", action: nil, keyEquivalent: "")
+        micItem.setSubtitle((pinned ?? sysDefault).map { pinned == nil && $0.uid == sysDefault?.uid ? "\($0.name)（默认）" : $0.name } ?? "未找到")
+        micItem.submenu = mics
+        menu.addItem(micItem)
         menu.addItem(.separator())
 
         add("添加词到词表…", #selector(openWordList))
         add("打开词表文件…", #selector(editVocab))
         menu.addItem(.separator())
-        add("下载模型…", #selector(rerunSetup))
+        add("下载/卸载模型…", #selector(rerunSetup))
         add("打开“辅助功能”权限设置…", #selector(openAccessibility))
         add("释放模型内存", #selector(unloadModels))
         add("查看日志", #selector(openLog))
         menu.addItem(.separator())
-        add("退出本地听写", #selector(quit), key: "q")
+        add("退出本地听写", #selector(quit)) // 不设快捷键，只能从菜单里点退出
     }
 
     @discardableResult
@@ -275,6 +300,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Prefs.engine = kind
         dictation.switchEngine(kind)
         overlay.notify(.info, "识别引擎：\(kind.title)")
+        scheduleHide(after: 1.8)
+    }
+
+    @objc private func chooseMic(_ sender: NSMenuItem) {
+        Prefs.micUID = sender.representedObject as? String // nil = 跟随系统
+        let name = AudioInputs.chosen()?.name ?? "系统默认"
+        overlay.notify(.info, "麦克风：\(name)", detail: dictation.state == .idle ? "" : "下一次听写开始生效")
         scheduleHide(after: 1.8)
     }
 
@@ -306,13 +338,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func beginSetup() {
         Setup.openSetupInTerminal()
-        overlay.notify(.info, "请在刚打开的“终端”窗口里选择并下载模型")
+        overlay.notify(.info, "请在刚打开的“终端”窗口里下载或删除模型")
         scheduleHide(after: 8)
         let before = Set(EngineKind.allCases.filter(\.isInstalled))
         let llmBefore = Setup.llmReady
         setupTimer?.invalidate()
         setupTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] t in
-            MainActor.assumeIsolated {
+            Task { @MainActor in
                 guard let self else { return }
                 let now = Set(EngineKind.allCases.filter(\.isInstalled))
                 let newEngines = now.subtracting(before)
@@ -417,7 +449,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func refresh() {
         let state = dictation.state
         let on = state == .recording || state == .starting
-        statusItem.button?.image = NSImage(systemSymbolName: on ? "mic.fill" : "mic", accessibilityDescription: "本地听写")
+        statusItem.button?.image = Self.menuBarIcon(filled: on)
         statusItem.button?.contentTintColor = on ? .systemRed : nil
         // 听写期间临时接管 Enter / Esc，结束后马上还给其他 App
         if state != .idle, sessionKeys.isEmpty {
@@ -444,6 +476,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .idle:
             break
         }
+    }
+
+    /// 菜单栏图标：麦克风 + 右边两行字（和 App 图标同一个意思：说的话变成字）。模板图，自动适配深浅色
+    private static func menuBarIcon(filled: Bool) -> NSImage {
+        let img = NSImage(size: NSSize(width: 21, height: 16), flipped: false) { _ in
+            NSColor.black.set()
+            let body = NSBezierPath(roundedRect: NSRect(x: 2.6, y: 6.2, width: 5.2, height: 8.8), xRadius: 2.6, yRadius: 2.6)
+            if filled { body.fill() } else { body.lineWidth = 1.4; body.stroke() }
+            let holder = NSBezierPath()
+            holder.appendArc(withCenter: NSPoint(x: 5.2, y: 9.4), radius: 4.4, startAngle: 180, endAngle: 0, clockwise: false)
+            holder.move(to: NSPoint(x: 5.2, y: 5.0)); holder.line(to: NSPoint(x: 5.2, y: 2.2))
+            holder.move(to: NSPoint(x: 2.8, y: 1.6)); holder.line(to: NSPoint(x: 7.6, y: 1.6))
+            holder.lineWidth = 1.4
+            holder.lineCapStyle = .round
+            holder.stroke()
+            let lines = NSBezierPath()
+            lines.move(to: NSPoint(x: 12, y: 11)); lines.line(to: NSPoint(x: 19.5, y: 11))
+            lines.move(to: NSPoint(x: 12, y: 7)); lines.line(to: NSPoint(x: 17.5, y: 7))
+            lines.lineWidth = 1.6
+            lines.lineCapStyle = .round
+            lines.stroke()
+            return true
+        }
+        img.isTemplate = true
+        img.accessibilityDescription = "本地听写"
+        return img
     }
 
     private func scheduleHide(after s: Double) {

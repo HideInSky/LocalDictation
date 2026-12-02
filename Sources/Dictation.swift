@@ -256,7 +256,7 @@ final class Dictation {
     private func scheduleIdleUnload() {
         idleTimer?.invalidate()
         idleTimer = Timer.scheduledTimer(withTimeInterval: Config.idleShutdown, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated {
+            Task { @MainActor in
                 guard let self, self.state == .idle else { return }
                 log("idle, unloading models")
                 self.unloadAll()

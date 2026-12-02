@@ -45,6 +45,7 @@ final class LocalServer {
 
     func ensureRunning(executable: String, arguments: [String]) async throws {
         if await isUp() { return }
+        if proc?.isRunning == false { proc = nil } // 被外面停掉了（比如删模型时），重新开
         if proc == nil {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: executable)

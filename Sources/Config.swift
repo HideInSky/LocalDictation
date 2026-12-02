@@ -164,6 +164,12 @@ enum Prefs {
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "engine") }
     }
 
+    /// 菜单里选的麦克风（设备 UID）；nil = 跟随系统默认
+    static var micUID: String? {
+        get { UserDefaults.standard.string(forKey: "micUID") }
+        set { UserDefaults.standard.set(newValue, forKey: "micUID") }
+    }
+
     static var corrector: Corrector {
         get { Corrector(rawValue: UserDefaults.standard.string(forKey: "corrector") ?? "") ?? .ctc15b }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "corrector") }

@@ -110,6 +110,12 @@ func runOverlayDemo(wav: String, out: String) {
 }
 
 let args = CommandLine.arguments
+if args.count >= 2, args[1] == "--mics" {
+    // LocalDictation --mics   列出能录音的设备
+    let def = AudioInputs.systemDefault()
+    for d in AudioInputs.all() { print(d.uid == def?.uid ? "* \(d.name)（默认）" : "  \(d.name)") }
+    exit(0)
+}
 if args.count >= 4, args[1] == "--overlay-demo" {
     _ = NSApplication.shared
     MainActor.assumeIsolated { runOverlayDemo(wav: args[2], out: args[3]) }

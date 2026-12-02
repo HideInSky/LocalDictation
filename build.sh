@@ -31,6 +31,7 @@ rm build/LocalDictation-*
 cp "$SHERPA/lib/libsherpa-onnx-c-api.dylib" "$SHERPA/lib/libonnxruntime.dylib" "$APP/Contents/Frameworks/"
 cp Info.plist "$APP/Contents/Info.plist"
 cp Resources/setup.command "$APP/Contents/Resources/"
+cp Resources/AppIcon.icns "$APP/Contents/Resources/"
 codesign --force --sign - "$APP/Contents/Frameworks/"*.dylib
 codesign --force --sign - "$APP"
 VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Info.plist)

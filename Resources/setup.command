@@ -1,8 +1,9 @@
 #!/bin/bash
-# 本地听写 · 下载语音模型（第一次使用，或者想换/加模型时运行）
-# 测网速 → 列出识别引擎和纠错模型（下载大小、要多久、占多少内存、哪个推荐）→ 你选 → 确认后下载
+# 本地听写 · 下载 / 卸载语音模型（第一次使用，或者想换、加、删模型时运行）
+# 测网速 → 列出识别引擎和纠错模型（下载大小、要多久、占多少内存、哪个推荐、哪些已下载）
+# → 输入编号下载，编号前加 - 删除 → 确认后执行
 
-MODELS="$HOME/Library/Application Support/LocalDictation/models"
+MODELS="${LD_MODELS_DIR:-$HOME/Library/Application Support/LocalDictation/models}"
 HF="https://huggingface.co"
 MIRROR="https://hf-mirror.com"
 
@@ -30,6 +31,12 @@ installed() { # 这一项的文件是否都在
   for f in $(field "$1" 7); do [[ -s "$dir/$f" ]] || return 1; done
   return 0
 }
+disk_mb() { # 这一项在硬盘上占多少 MB
+  local dir="$MODELS/$(field "$1" 5)" f t=0
+  for f in $(field "$1" 7); do [[ -f "$dir/$f" ]] && t=$((t + $(stat -f %z "$dir/$f")))
+    [[ -f "$dir/$f.part" ]] && t=$((t + $(stat -f %z "$dir/$f.part"))); done
+  echo $((t / 1000000))
+}
 gb() { awk -v m="$1" 'BEGIN{printf "%.2f", m/1000}'; }
 eta() { # $1 = MB → “约 N 分钟”
   local secs=$(( $1 * 1000000 / SPEED ))
@@ -37,7 +44,7 @@ eta() { # $1 = MB → “约 N 分钟”
 }
 
 clear
-bold "=== 本地听写 · 下载模型 ==="
+bold "=== 本地听写 · 下载 / 卸载模型 ==="
 echo "本地听写完全在你的 Mac 上识别语音，不联网、不收费、不用注册任何账号。模型只需要下载一次。"
 echo
 echo "先测一下网速，好告诉你每个模型要下载多久…"
@@ -50,19 +57,21 @@ for b in "$HF" "$MIRROR"; do
   s=$(echo "$r" | awk '{t=$3-$2; if ($1 > 500000 && t > 0.2) printf "%d", $1/t; else print 0}')
   if [[ -n "$s" && "$s" -gt "$SPEED" ]]; then BASE="$b"; SPEED=$s; fi
 done
+OFFLINE=0
 if [[ -z "$BASE" || "$SPEED" -lt 20000 ]]; then
-  red "连不上模型下载地址（huggingface.co 和国内镜像 hf-mirror.com 都不行）。检查一下网络，稍后再试。"
-  finish 1
+  red "连不上模型下载地址（huggingface.co 和国内镜像 hf-mirror.com 都不行），现在只能删除模型。"
+  OFFLINE=1; SPEED=1000000; BASE="$MIRROR"
+else
+  MBPS=$(awk -v s="$SPEED" 'BEGIN{printf "%.1f", s/1000000}')
+  gray "网速约 $MBPS MB/s（$BASE）"
 fi
-MBPS=$(awk -v s="$SPEED" 'BEGIN{printf "%.1f", s/1000000}')
-gray "网速约 $MBPS MB/s（$BASE）"
 echo
 
 for it in "${ITEMS[@]}"; do
   n=$(field "$it" 1); name=$(field "$it" 2); note=$(field "$it" 3); mb=$(field "$it" 4); ram=$(field "$it" 8)
   tag=""; [[ "$(field "$it" 9)" == 1 ]] && tag="  ★ 推荐"
   if installed "$it"; then
-    green "  $n) $name$tag  ✓ 已下载"
+    green "  $n) $name$tag  ✓ 已下载（占硬盘 $(gb "$(disk_mb "$it")") GB，输入 -$n 删除）"
   else
     bold "  $n) $name$tag"
   fi
@@ -74,12 +83,51 @@ bold "  推荐：直接回车 = 1 + 5（阿里 SenseVoice + 中文纠错 1.5B）
 gray "        共下载 1.23 GB，$(eta 1225)；用的时候一共占内存约 2 GB"
 gray "  一个识别引擎 + 一个纠错模型就够用；之后在菜单栏的麦克风图标里随时切换。"
 echo
-read -r -p "输入要下载的编号，用空格隔开（直接回车 = 推荐）： " PICK
+gray "  不用的模型可以删掉腾出硬盘：在编号前加 -，比如 -4 删除 Whisper。可以和下载一起写，比如 2 -1。"
+echo
+read -r -p "输入编号，用空格隔开（直接回车 = 推荐）： " PICK
 [[ -z "$PICK" ]] && PICK="$RECOMMENDED"
+
+# ---- 删除 ----
+REMOVE=(); FREED=0
+for n in $PICK; do
+  [[ "$n" == -* ]] || continue
+  for it in "${ITEMS[@]}"; do
+    if [[ "$(field "$it" 1)" == "${n#-}" ]]; then
+      if [[ "$(disk_mb "$it")" -gt 0 ]]; then REMOVE+=("$it"); FREED=$((FREED + $(disk_mb "$it")))
+      else gray "  $(field "$it" 2) 本来就没下载，不用删。"; fi
+    fi
+  done
+done
+if (( ${#REMOVE[@]} )); then
+  echo
+  bold "要删除"
+  for it in "${REMOVE[@]}"; do echo "  · $(field "$it" 2)  $(gb "$(disk_mb "$it")") GB"; done
+  echo "  一共腾出 $(gb "$FREED") GB。删了以后想用，再运行这里重新下载就行。"
+  if ask "确定删除吗？"; then
+    for it in "${REMOVE[@]}"; do   # 纠错模型可能正被本地听写占着，先停掉，下次说话会自动重开
+      [[ "$(field "$it" 5)" == llm ]] && pkill -f "llama-server.*$(field "$it" 7)" 2>/dev/null
+    done
+    for it in "${REMOVE[@]}"; do
+      dir="$MODELS/$(field "$it" 5)"
+      for f in $(field "$it" 7); do rm -f "$dir/$f" "$dir/$f.part"; done
+      rmdir "$dir" 2>/dev/null
+      green "  ✓ 已删除 $(field "$it" 2)"
+    done
+    # 两个 FireRed 都没了，标点模型也用不上了
+    if [[ ! -s "$MODELS/fire-red-ctc/model.int8.onnx" && ! -s "$MODELS/fire-red-aed/encoder.int8.onnx" && -d "$MODELS/punct" ]]; then
+      rm -rf "$MODELS/punct"; green "  ✓ 已删除 标点模型（只有 FireRed 用它）"
+    fi
+    echo "  如果删的正是现在用的引擎或纠错模型，在菜单栏图标里换一个已下载的。"
+  else
+    echo "好的，不删。"
+  fi
+fi
 
 SELECTED=()
 TOTAL=0
 for n in $PICK; do
+  [[ "$n" == -* ]] && continue
   for it in "${ITEMS[@]}"; do
     if [[ "$(field "$it" 1)" == "$n" ]] && ! installed "$it"; then
       SELECTED+=("$it"); TOTAL=$((TOTAL + $(field "$it" 4)))
@@ -95,7 +143,7 @@ need_brew_pkg() { # $1=命令 $2=brew 包名 $3=说明
   bold "需要安装 $3（开源，几十 MB）"
   if [[ -z "$BREW" ]]; then
     red "这台 Mac 还没有 Homebrew（macOS 上常用的免费软件安装工具）。"
-    echo "请先按 https://brew.sh 上的说明安装，装好后在菜单栏图标里点“下载模型”再运行一次。"
+    echo "请先按 https://brew.sh 上的说明安装，装好后在菜单栏图标里点“下载/卸载模型”再运行一次。"
     open "https://brew.sh"
     return 1
   fi
@@ -116,9 +164,11 @@ fi
 
 if (( ${#SELECTED[@]} == 0 )); then
   echo
-  green "选中的模型都已经下载好了。按 ⌃⌥Space（Control+Option+空格）开始说话，说完按 Enter。"
+  if (( ${#REMOVE[@]} )); then green "完成。"
+  else green "选中的模型都已经下载好了。按 ⌃⌥Space（Control+Option+空格）开始说话，说完按 Enter。"; fi
   finish 0
 fi
+if (( OFFLINE )); then red "现在连不上网，没法下载。检查网络后再运行一次。"; finish 1; fi
 
 echo
 bold "下载信息"
@@ -172,7 +222,7 @@ fi
 
 echo
 if (( FAILED )); then
-  red "有文件没下完。在菜单栏图标里点“下载模型”再运行一次，会从断点继续。"
+  red "有文件没下完。在菜单栏图标里点“下载/卸载模型”再运行一次，会从断点继续。"
   finish 1
 fi
 green "✓ 全部下载好了：$MODELS/"
