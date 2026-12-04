@@ -30,10 +30,15 @@ lipo -create build/LocalDictation-arm64 build/LocalDictation-x86_64 -output "$AP
 rm build/LocalDictation-*
 cp "$SHERPA/lib/libsherpa-onnx-c-api.dylib" "$SHERPA/lib/libonnxruntime.dylib" "$APP/Contents/Frameworks/"
 cp Info.plist "$APP/Contents/Info.plist"
-cp Resources/setup.command "$APP/Contents/Resources/"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/"
-codesign --force --sign - "$APP/Contents/Frameworks/"*.dylib
-codesign --force --sign - "$APP"
+# 用自己做的“LocalDictation Signing”证书签名（免费，备份在 iCloud 云盘“本地听写-签名证书（重要，别删）”）。
+# 签名身份固定，macOS 就认为每个新版本还是同一个 App，“辅助功能”权限不会失效。
+# 钥匙串里没有这张证书（比如别人自己编译）就退回临时签名，能用，但每次更新都要重新授权。
+ID="LocalDictation Signing"
+security find-certificate -c "$ID" >/dev/null 2>&1 || ID=-
+[[ "$ID" == - ]] && echo "（没找到“LocalDictation Signing”证书，用临时签名）"
+codesign --force --timestamp=none --sign "$ID" "$APP/Contents/Frameworks/"*.dylib
+codesign --force --timestamp=none --sign "$ID" "$APP"
 VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Info.plist)
 (cd build && ditto -c -k --keepParent 本地听写.app "LocalDictation-$VERSION.zip")
 echo "built: $APP  (+ build/LocalDictation-$VERSION.zip 可直接发给别人)"

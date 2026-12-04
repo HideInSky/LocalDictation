@@ -1,4 +1,4 @@
-// 菜单栏、浮窗、快捷键、自动输入
+// 菜单栏、快捷键、把文字打进当前 App
 
 import AppKit
 import ApplicationServices
@@ -10,33 +10,29 @@ enum Typer {
     static var canPaste: Bool { AXIsProcessTrusted() }
 
     static func askForAccessibility() {
-        let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-        _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
+        _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
     }
 
-    /// 借剪贴板粘贴（中文输入法下也可靠），粘完把原来的剪贴板内容放回去。
+    /// 借剪贴板粘贴（中文输入法下也可靠）；restore 时粘完把原来的剪贴板内容放回去
     static func paste(_ text: String, restore: Bool = true) {
         let pb = NSPasteboard.general
-        let saved: [NSPasteboardItem] = (pb.pasteboardItems ?? []).map { item in
+        let saved = (pb.pasteboardItems ?? []).map { item in
             let copy = NSPasteboardItem()
             for t in item.types { if let d = item.data(forType: t) { copy.setData(d, forType: t) } }
             return copy
         }
-        pb.clearContents()
         let item = NSPasteboardItem()
         item.setString(text, forType: .string)
-        item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+        item.setData(Data(), forType: .init("org.nspasteboard.TransientType")) // 剪贴板管理器别记这一条
+        pb.clearContents()
         pb.writeObjects([item])
         let mine = pb.changeCount
-
         let src = CGEventSource(stateID: .hidSystemState)
-        let down = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true)
-        let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false)
-        down?.flags = .maskCommand
-        up?.flags = .maskCommand
-        down?.post(tap: .cghidEventTap)
-        up?.post(tap: .cghidEventTap)
-
+        for down in [true, false] {
+            let e = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: down)
+            e?.flags = .maskCommand
+            e?.post(tap: .cghidEventTap)
+        }
         guard restore else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             guard pb.changeCount == mine else { return }
@@ -51,82 +47,63 @@ enum Typer {
     }
 }
 
-// MARK: - 当前光标在不在可以打字的地方
-
+/// 当前光标在不在可以打字的地方
 enum Focus {
     enum Kind { case editable, notEditable, unknown }
 
     /// Electron 做的 App（Obsidian、VS Code、Slack…）默认不报告输入框，要先打开它们的辅助功能树
     static func prepare() {
         guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication else { return }
-        let el = AXUIElementCreateApplication(app.processIdentifier)
-        AXUIElementSetAttributeValue(el, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(AXUIElementCreateApplication(app.processIdentifier), "AXManualAccessibility" as CFString, kCFBooleanTrue)
     }
 
     static func current() -> Kind {
         guard AXIsProcessTrusted() else { return .notEditable }
         prepare()
-        let sys = AXUIElementCreateSystemWide()
         var v: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &v) == .success,
+        guard AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute as CFString, &v) == .success,
               let v, CFGetTypeID(v) == AXUIElementGetTypeID() else { return .unknown }
         let el = v as! AXUIElement
-        var role: CFTypeRef?
-        AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &role)
-        let r = role as? String ?? ""
-        if ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(r) { return .editable }
+        var role: CFTypeRef?, editable: CFTypeRef?
         var settable: DarwinBoolean = false
-        if AXUIElementIsAttributeSettable(el, kAXValueAttribute as CFString, &settable) == .success, settable.boolValue {
-            return .editable
-        }
-        var editable: CFTypeRef?
-        if AXUIElementCopyAttributeValue(el, "AXEditable" as CFString, &editable) == .success, (editable as? Bool) == true {
-            return .editable
-        }
+        AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &role)
+        if ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(role as? String ?? "") { return .editable }
+        if AXUIElementIsAttributeSettable(el, kAXValueAttribute as CFString, &settable) == .success, settable.boolValue { return .editable }
+        if AXUIElementCopyAttributeValue(el, "AXEditable" as CFString, &editable) == .success, (editable as? Bool) == true { return .editable }
         return .notEditable
     }
 }
 
-// MARK: - 全局快捷键（Carbon，不需要额外权限）
-
+/// 全局快捷键（Carbon，不需要额外权限）
 final class HotKeys {
-    nonisolated(unsafe) private static var handlers: [UInt32: (press: () -> Void, release: () -> Void)] = [:]
-    nonisolated(unsafe) private static var installed = false
+    private static var handlers: [UInt32: (press: () -> Void, release: () -> Void)] = [:]
     private var ref: EventHotKeyRef?
     private let id: UInt32
 
-    init?(id: UInt32, keyCode: UInt32, modifiers: UInt32, press: @escaping () -> Void, release: @escaping () -> Void = {}) {
+    private static let installed: Bool = {
+        var specs = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
+                     EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))]
+        InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
+            var hk = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &hk)
+            guard let h = HotKeys.handlers[hk.id] else { return OSStatus(eventNotHandledErr) }
+            let press = GetEventKind(event) == UInt32(kEventHotKeyPressed)
+            DispatchQueue.main.async { press ? h.press() : h.release() }
+            return noErr
+        }, 2, &specs, nil, nil)
+        return true
+    }()
+
+    init?(id: UInt32, keyCode: Int, modifiers: UInt32 = 0, press: @escaping () -> Void, release: @escaping () -> Void = {}) {
         self.id = id
-        Self.install()
+        _ = Self.installed
+        guard RegisterEventHotKey(UInt32(keyCode), modifiers, EventHotKeyID(signature: OSType(0x4C44_4354), id: id), GetApplicationEventTarget(), 0, &ref) == noErr else { return nil }
         Self.handlers[id] = (press, release)
-        let hid = EventHotKeyID(signature: OSType(0x4C44_4354), id: id)
-        if RegisterEventHotKey(keyCode, modifiers, hid, GetApplicationEventTarget(), 0, &ref) != noErr {
-            Self.handlers[id] = nil
-            return nil
-        }
     }
 
     func unregister() {
         if let ref { UnregisterEventHotKey(ref) }
-        ref = nil
         Self.handlers[id] = nil
-    }
-
-    private static func install() {
-        guard !installed else { return }
-        installed = true
-        var specs = [
-            EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
-            EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased)),
-        ]
-        InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
-            var hk = EventHotKeyID()
-            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
-                              MemoryLayout<EventHotKeyID>.size, nil, &hk)
-            guard let h = HotKeys.handlers[hk.id] else { return OSStatus(eventNotHandledErr) }
-            if GetEventKind(event) == UInt32(kEventHotKeyPressed) { h.press() } else { h.release() }
-            return noErr
-        }, 2, &specs, nil, nil)
     }
 }
 
@@ -139,230 +116,215 @@ private extension NSMenuItem {
     }
 }
 
-
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let dictation = Dictation(engine: Prefs.engine)
     private let overlay = Overlay()
-    private var statusItem: NSStatusItem!
-    private var menu = NSMenu()
+    private lazy var statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private let menu = NSMenu()
     private var hotKey: HotKeys?
-    /// 听写时临时接管：Enter = 输入，Esc = 取消
-    private var sessionKeys: [HotKeys] = []
-    private var cancelled = false
+    private var sessionKeys: [HotKeys] = [] // 听写时临时接管：Enter = 输入，Esc = 取消
+    private var cancelled = false, startedByPress = false
     private var lastText = ""
     private var pressedAt: Date?
-    private var startedByPress = false
     private var hideWork: DispatchWorkItem?
-    private var setupTimer: Timer?
 
     func applicationDidFinishLaunching(_ note: Notification) {
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        LocalServer.killOrphans()
+        AudioInputs.watch()
         menu.delegate = self
         statusItem.menu = menu
-        rebuildMenu()
         refresh()
+        if !registerHotKey() { notify(.warning, "快捷键 \(Prefs.hotKeyLabel) 被别的 App 占用了", detail: "可以点菜单栏图标开始听写，或在“设置”里换一个", hideAfter: 8) }
+        SettingsWindow.shared.app = self
+        LoginItem.enableOnFirstLaunch()
 
-        hotKey = HotKeys(id: 1, keyCode: Config.hotKeyCode, modifiers: Config.hotKeyModifiers,
-                         press: { [weak self] in DispatchQueue.main.async { self?.hotKeyDown() } },
-                         release: { [weak self] in DispatchQueue.main.async { self?.hotKeyUp() } })
-        if hotKey == nil { alert("快捷键 \(Config.hotKeyLabel) 被别的 App 占用了，可以用菜单栏图标开始听写。") }
-
-        dictation.draftsEnabled = false // 说话时不显示文字，省下草稿识别的算力
-        dictation.output = { text in log("paragraph: \(text)") } // 先攒着，停止时一次性输入
         dictation.onChange = { [weak self] in self?.refresh() }
-        dictation.onLevel = { [weak self] v in self?.overlay.level(v) }
+        dictation.onLevel = { [weak self] in self?.overlay.level($0) }
         dictation.onError = { [weak self] msg in
             log("error: \(msg)")
-            self?.overlay.notify(.warning, msg)
-            self?.scheduleHide(after: 5)
+            self?.notify(.warning, msg, hideAfter: 5)
         }
         dictation.onFinished = { [weak self] in self?.deliver() }
 
-        _ = Vocabulary.load() // 第一次运行时生成词表模板
+        watchDownloads()
+        _ = Vocabulary.entries() // 第一次运行时生成词表模板
         log("launched, engine=\(Prefs.engine.rawValue) corrector=\(Prefs.corrector.rawValue)")
-        if Prefs.engine.isInstalled {
-            if !Typer.canPaste { Typer.askForAccessibility() }
-        } else {
-            beginSetup()
-        }
+        if !Prefs.engine.isInstalled { beginSetup() } else if !Typer.canPaste { Typer.askForAccessibility() }
+        // 开机自动启动时不弹窗；自己双击打开时，按设置决定要不要显示转写窗口
+        if Prefs.showTranscribeOnLaunch, !LoginItem.launchedAtLogin { openTranscribe() }
     }
 
-    func applicationWillTerminate(_ note: Notification) {
-        dictation.unloadAll()
+    /// 已经在运行时又双击打开 App：再显示转写面板
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        openTranscribe()
+        return false
     }
 
-    // MARK: 菜单
+    /// 按设置注册快捷键；被别的 App 占用就返回 false
+    @discardableResult
+    func registerHotKey() -> Bool {
+        hotKey?.unregister()
+        let k = Prefs.hotKey
+        hotKey = HotKeys(id: 1, keyCode: Int(k.code), modifiers: k.modifiers,
+                         press: { [weak self] in self?.hotKeyDown() }, release: { [weak self] in self?.hotKeyUp() })
+        return hotKey != nil
+    }
 
-    func menuNeedsUpdate(_ menu: NSMenu) { rebuildMenu() }
+    /// 设置里录新快捷键时先停掉旧的，免得按下去就开始听写
+    func suspendHotKey() { hotKey?.unregister(); hotKey = nil }
 
-    private func rebuildMenu() {
+    func applicationWillTerminate(_ note: Notification) { dictation.unloadAll(); ModelDownloader.shared.stopAll() }
+
+    // MARK: 菜单（每次打开时现建，反映当前状态）
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        AudioInputs.refresh() // 在后台查，下次打开菜单时就是最新的
         let on = dictation.state == .recording || dictation.state == .starting
-        add(on ? "停止听写　\(Config.hotKeyLabel)" : "开始听写　\(Config.hotKeyLabel)", #selector(toggle))
-        menu.addItem(withTitle: "说完按 Enter 输入 · Esc 取消", action: nil, keyEquivalent: "")
-        let again = add("复制上次听写的文字", #selector(copyLast))
-        again.isEnabled = !lastText.isEmpty
+        add(to: menu, (on ? "停止听写　" : "开始听写　") + Prefs.hotKeyLabel, #selector(toggle)).image = symbol(on ? "stop.circle" : "mic")
+        add(to: menu, "说完按 Enter 输入 · Esc 取消", nil)
+        add(to: menu, "复制上次听写的文字", lastText.isEmpty ? nil : #selector(copyLast))
+        add(to: menu, "转写音频文件…", #selector(openTranscribe)).image = symbol("waveform")
         menu.addItem(.separator())
 
-        // 识别引擎
         let current = dictation.engine.kind
         let engines = NSMenu()
-        for kind in EngineKind.allCases {
-            let item = NSMenuItem(title: kind.title, action: #selector(chooseEngine(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = kind.rawValue
-            item.state = kind == current ? .on : .off
-            item.setSubtitle(kind.isInstalled ? kind.note : "未下载，点一下去下载")
-            engines.addItem(item)
+        for k in EngineKind.allCases {
+            add(to: engines, k.title, #selector(chooseEngine(_:)), value: k.rawValue, on: k == current, note: k.isInstalled ? k.note : "未下载，点一下去下载")
         }
-        let enginesItem = NSMenuItem(title: "识别引擎", action: nil, keyEquivalent: "")
-        enginesItem.setSubtitle(current.title)
-        enginesItem.submenu = engines
-        menu.addItem(enginesItem)
+        add(to: menu, "识别引擎", nil, note: current.title).submenu = engines
 
-        // 纠错模型（总是开着，只选用哪个）
         let correctors = NSMenu()
-        let active = dictation.polisher.corrector
-        var activeFits = false
+        let active = Prefs.polish ? dictation.polisher.corrector : nil
+        add(to: correctors, "不用 AI 纠错", #selector(chooseCorrector(_:)), value: "", on: !Prefs.polish)
+        correctors.addItem(.separator())
         for c in Corrector.allCases {
             let total = current.memoryMB + c.memoryMB
             let fits = total <= Config.memoryBudgetMB
-            let item = NSMenuItem(title: c.title, action: #selector(chooseCorrector(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = c.rawValue
-            item.state = c == active ? .on : .off
-            if !c.isInstalled {
-                item.setSubtitle("未下载，点一下去下载")
-            } else if fits {
-                item.setSubtitle(String(format: "加上识别引擎共约 %.1f GB", Double(total) / 1000))
-            } else {
-                item.setSubtitle("和\(current.title)一起超过 3 GB，暂停使用")
-                item.isEnabled = false
-            }
-            if c == active, c.isInstalled, fits { activeFits = true }
-            correctors.addItem(item)
+            add(to: correctors, c.title, fits || !c.isInstalled ? #selector(chooseCorrector(_:)) : nil, value: c.rawValue, on: c == active,
+                note: !c.isInstalled ? "未下载，点一下去下载" : fits ? String(format: "加上识别引擎共约 %.1f GB", Double(total) / 1000) : "和\(current.title)一起超过 3 GB，暂停使用")
         }
-        let correctorsItem = NSMenuItem(title: "纠错模型", action: nil, keyEquivalent: "")
-        correctorsItem.setSubtitle(activeFits ? (active?.title ?? "") : "当前引擎下暂停")
-        correctorsItem.submenu = correctors
-        menu.addItem(correctorsItem)
+        add(to: menu, "纠错模型", nil, note: !Prefs.polish ? "不用" : dictation.correctorFits ? (active?.title ?? "") : "当前引擎下暂停").submenu = correctors
 
-        // 麦克风：默认跟随系统；插着耳机又接了麦克风时，可以在这里固定用哪一个
+        // 麦克风：默认跟随系统；接了好几个麦克风时，可以在这里固定用哪一个
         let mics = NSMenu()
-        let inputs = AudioInputs.all()
-        let sysDefault = AudioInputs.systemDefault()
-        let pinned = Prefs.micUID.flatMap { uid in inputs.first { $0.uid == uid } }
-        let follow = NSMenuItem(title: "跟随系统默认", action: #selector(chooseMic(_:)), keyEquivalent: "")
-        follow.target = self
-        follow.state = pinned == nil ? .on : .off
-        if let d = sysDefault { follow.setSubtitle("现在是 \(d.name)") }
-        mics.addItem(follow)
+        let def = AudioInputs.systemDefault, pinned = AudioInputs.pinned
+        add(to: mics, "跟随系统默认", #selector(chooseMic(_:)), on: pinned == nil, note: def.map { "现在是 \($0.name)" })
         mics.addItem(.separator())
-        for d in inputs {
-            let item = NSMenuItem(title: d.uid == sysDefault?.uid ? "\(d.name)（默认）" : d.name,
-                                  action: #selector(chooseMic(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = d.uid
-            item.state = pinned?.uid == d.uid ? .on : .off
-            mics.addItem(item)
+        for d in AudioInputs.all {
+            add(to: mics, d.uid == def?.uid ? "\(d.name)（默认）" : d.name, #selector(chooseMic(_:)), value: d.uid, on: pinned?.uid == d.uid)
         }
-        if inputs.isEmpty { mics.addItem(withTitle: "没有找到麦克风", action: nil, keyEquivalent: "") }
-        let micItem = NSMenuItem(title: "麦克风", action: nil, keyEquivalent: "")
-        micItem.setSubtitle((pinned ?? sysDefault).map { pinned == nil && $0.uid == sysDefault?.uid ? "\($0.name)（默认）" : $0.name } ?? "未找到")
-        micItem.submenu = mics
-        menu.addItem(micItem)
+        if AudioInputs.all.isEmpty { add(to: mics, "没有找到麦克风", nil) }
+        add(to: menu, "麦克风", nil, note: pinned?.name ?? def.map { "\($0.name)（默认）" } ?? "未找到").submenu = mics
         menu.addItem(.separator())
 
-        add("添加词到词表…", #selector(openWordList))
-        add("打开词表文件…", #selector(editVocab))
+        add(to: menu, "添加词到词表…", #selector(openWordList))
+        add(to: menu, "打开词表文件…", #selector(editVocab))
         menu.addItem(.separator())
-        add("下载/卸载模型…", #selector(rerunSetup))
-        add("打开“辅助功能”权限设置…", #selector(openAccessibility))
-        add("释放模型内存", #selector(unloadModels))
-        add("查看日志", #selector(openLog))
+        add(to: menu, "打开“辅助功能”权限设置…", #selector(openAccessibility))
+        add(to: menu, "查看日志", #selector(openLog))
+        add(to: menu, "设置…", #selector(openSettings)).keyEquivalent = "," // 下载模型、模型参数都在设置的“识别”页里
         menu.addItem(.separator())
-        add("退出本地听写", #selector(quit)) // 不设快捷键，只能从菜单里点退出
+        add(to: menu, "退出本地听写", #selector(quit)) // 不设快捷键，只能从菜单里点退出
+    }
+
+    private func symbol(_ name: String) -> NSImage? {
+        let i = NSImage(systemSymbolName: name, accessibilityDescription: nil)
+        i?.isTemplate = true
+        return i
     }
 
     @discardableResult
-    private func add(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+    private func add(to menu: NSMenu, _ title: String, _ action: Selector?, value: String? = nil, on: Bool = false, note: String? = nil) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
         item.target = self
+        item.representedObject = value
+        item.state = on ? .on : .off
+        if let note { item.setSubtitle(note) }
         menu.addItem(item)
         return item
     }
 
     @objc private func chooseEngine(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let kind = EngineKind(rawValue: raw) else { return }
-        guard kind.isInstalled else { beginSetup(); return }
-        guard dictation.state == .idle else { return }
+        guard let kind = EngineKind(rawValue: sender.representedObject as? String ?? "") else { return }
+        if setEngine(kind) { notify(.info, "识别引擎：\(kind.title)", hideAfter: 1.8) }
+    }
+
+    /// 换识别引擎（菜单和设置窗口共用）；没下载就打开下载窗口
+    @discardableResult
+    func setEngine(_ kind: EngineKind) -> Bool {
+        guard kind.isInstalled else { beginSetup(); return false }
+        guard dictation.state == .idle else { return false }
         Prefs.engine = kind
         dictation.switchEngine(kind)
-        overlay.notify(.info, "识别引擎：\(kind.title)")
-        scheduleHide(after: 1.8)
+        return true
+    }
+
+    /// 换纠错模型；nil = 不用 AI 纠错
+    @discardableResult
+    func setCorrector(_ c: Corrector?) -> Bool {
+        guard let c else { Prefs.polish = false; dictation.polisher.unload(); return true }
+        guard c.isInstalled, Setup.tool("llama-server") != nil else { beginSetup(); return false }
+        Prefs.polish = true
+        if c != dictation.polisher.corrector { Prefs.corrector = c; dictation.polisher.unload() } // 下次用时加载新选的模型
+        return true
+    }
+
+    var currentEngine: EngineKind { dictation.engine.kind }
+
+    @objc private func chooseCorrector(_ sender: NSMenuItem) {
+        let c = Corrector(rawValue: sender.representedObject as? String ?? "") // "" = 不用 AI 纠错
+        if setCorrector(c) { notify(.info, c.map { "纠错模型：\($0.title)" } ?? "不用 AI 纠错", hideAfter: 1.8) }
     }
 
     @objc private func chooseMic(_ sender: NSMenuItem) {
         Prefs.micUID = sender.representedObject as? String // nil = 跟随系统
-        let name = AudioInputs.chosen()?.name ?? "系统默认"
-        overlay.notify(.info, "麦克风：\(name)", detail: dictation.state == .idle ? "" : "下一次听写开始生效")
-        scheduleHide(after: 1.8)
-    }
-
-    @objc private func openWordList() { WordListWindow.shared.show() }
-
-    @objc private func chooseCorrector(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let c = Corrector(rawValue: raw) else { return }
-        guard c.isInstalled, Setup.llamaServer != nil else { beginSetup(); return }
-        guard c != dictation.polisher.corrector else { return }
-        Prefs.corrector = c
-        dictation.polisher.unload() // 下次用时加载新选的模型
-        overlay.notify(.info, "纠错模型：\(c.title)")
-        scheduleHide(after: 1.8)
+        notify(.info, "麦克风：\((AudioInputs.pinned ?? AudioInputs.systemDefault)?.name ?? "系统默认")",
+               detail: dictation.state == .idle ? "" : "下一次听写开始生效", hideAfter: 1.8)
     }
 
     @objc private func copyLast() {
         Typer.copy(lastText)
-        overlay.notify(.copied, "已复制上次听写的文字", detail: "按 ⌘V 粘贴")
-        scheduleHide(after: 2)
+        notify(.copied, "已复制上次听写的文字", detail: "按 ⌘V 粘贴", hideAfter: 2)
     }
 
-    @objc private func editVocab() {
-        _ = Vocabulary.load()
-        NSWorkspace.shared.open([Config.vocabURL], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"),
-                                configuration: NSWorkspace.OpenConfiguration())
+    @objc private func openWordList() { WordListWindow.shared.show() }
+    @objc private func openSettings() { SettingsWindow.shared.show() }
+    @objc func openTranscribe() { TranscribeWindow.shared.show(dictation) }
+    @objc private func editVocab() { _ = Vocabulary.entries(); open(Config.vocabURL, with: "/System/Applications/TextEdit.app") }
+    @objc private func openLog() { NSWorkspace.shared.open(Config.logURL) }
+    @objc private func quit() { NSApp.terminate(nil) }
+
+    @objc private func openAccessibility() {
+        Typer.askForAccessibility()
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
 
-    // MARK: 首次准备
+    @objc private func beginSetup() { ModelsWindow.shared.show() }
 
-    private func beginSetup() {
-        Setup.openSetupInTerminal()
-        overlay.notify(.info, "请在刚打开的“终端”窗口里下载或删除模型")
-        scheduleHide(after: 8)
-        let before = Set(EngineKind.allCases.filter(\.isInstalled))
-        let llmBefore = Setup.llmReady
-        setupTimer?.invalidate()
-        setupTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] t in
-            Task { @MainActor in
-                guard let self else { return }
-                let now = Set(EngineKind.allCases.filter(\.isInstalled))
-                let newEngines = now.subtracting(before)
-                guard !newEngines.isEmpty || (Setup.llmReady && !llmBefore) else { return }
-                if !Prefs.engine.isInstalled, let k = EngineKind.allCases.first(where: { now.contains($0) }) {
-                    Prefs.engine = k
-                    self.dictation.switchEngine(k)
-                }
-                self.overlay.notify(.done, "模型准备好了", detail: "在任何地方按 \(Config.hotKeyLabel) 开始说话")
-                self.scheduleHide(after: 6)
-                if !Typer.canPaste { Typer.askForAccessibility() }
-                t.invalidate()
-                self.setupTimer = nil
+    /// 下载窗口里有模型下好了 / 要删了
+    private func watchDownloads() {
+        let d = ModelDownloader.shared
+        d.onInstalled = { [weak self] item in
+            guard let self else { return }
+            if !Prefs.engine.isInstalled, let k = EngineKind(rawValue: item.id), k.isInstalled { // 当前引擎没装：换成刚下好的
+                Prefs.engine = k
+                dictation.switchEngine(k)
+            }
+            guard item.id != "punct" else { return }
+            notify(.done, "\(item.title) 下载好了", detail: Prefs.engine.isInstalled ? "在任何地方按 \(Prefs.hotKeyLabel) 开始说话" : "", hideAfter: 5)
+            if Prefs.engine.isInstalled, !Typer.canPaste { Typer.askForAccessibility() }
+        }
+        d.onRemoving = { [weak self] item in
+            guard let self, dictation.state == .idle else { return }
+            dictation.unloadAll() // 正在用的引擎、纠错服务先停掉，下次用时再加载
+            if item.id == Prefs.engine.rawValue, let k = EngineKind.allCases.first(where: { $0.rawValue != item.id && $0.isInstalled }) {
+                Prefs.engine = k
+                dictation.switchEngine(k)
             }
         }
     }
-
-    @objc private func rerunSetup() { beginSetup() }
 
     // MARK: 听写
 
@@ -375,7 +337,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func hotKeyUp() {
         defer { pressedAt = nil }
-        guard startedByPress, let t = pressedAt, Date().timeIntervalSince(t) >= Config.holdToTalk else { return }
+        guard Prefs.holdToTalk, startedByPress, let t = pressedAt, Date().timeIntervalSince(t) >= Config.holdToTalk else { return }
         startedByPress = false
         dictation.stop()
     }
@@ -384,7 +346,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switch dictation.state {
         case .idle:
             hideWork?.cancel()
-            guard Prefs.engine.isInstalled else { beginSetup(); return }
+            guard Prefs.engine.isInstalled else { return beginSetup() }
             cancelled = false
             Focus.prepare()
             NSSound(named: "Tink")?.play()
@@ -392,111 +354,70 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .starting, .recording:
             NSSound(named: "Pop")?.play()
             dictation.stop()
-        case .finishing:
-            break
+        case .finishing: break // 识别中再按直接吞掉，免得把消息提前发出去
         }
     }
 
-    private func enterPressed() {
-        switch dictation.state {
-        case .starting, .recording:
-            NSSound(named: "Pop")?.play()
-            dictation.stop()
-        default: break // 识别中再按 Enter 直接吞掉，免得把消息提前发出去
-        }
-    }
-
-    private func escPressed() {
-        guard dictation.state != .idle else { return }
-        cancelled = true
-        dictation.stop()
-    }
-
-    /// 说完了：光标在输入框里就直接输入；不在就放进剪贴板。
+    /// 说完了：光标在输入框里就直接输入；不在就放进剪贴板
     private func deliver() {
-        let text = dictation.doneText
-        if cancelled {
-            cancelled = false
-            overlay.notify(.cancelled, "已取消")
-            scheduleHide(after: 1.2)
-            return
-        }
-        guard !text.isEmpty else {
-            overlay.notify(.info, "没听到说话")
-            scheduleHide(after: 1.5)
-            return
-        }
+        let text = dictation.text
+        if cancelled { cancelled = false; return notify(.cancelled, "已取消", hideAfter: 1.2) }
+        guard !text.isEmpty else { return notify(.info, "没听到说话", hideAfter: 1.5) }
         lastText = text
         let target = Typer.canPaste ? Focus.current() : .notEditable
         log("deliver \(text.count) chars, focus=\(target)")
         switch target {
         case .editable:
             Typer.paste(text)
-            overlay.notify(.done, "已输入")
-            scheduleHide(after: 1.2)
+            notify(.done, "已输入", hideAfter: 1.2)
         case .unknown:
             Typer.paste(text, restore: false)
-            overlay.notify(.done, "已输入", detail: "剪贴板里也有一份，没输进去就按 ⌘V")
-            scheduleHide(after: 3)
+            notify(.done, "已输入", detail: "剪贴板里也有一份，没输进去就按 ⌘V", hideAfter: 3)
         case .notEditable:
             Typer.copy(text)
-            overlay.notify(.copied, "已复制，按 ⌘V 粘贴",
-                           detail: Typer.canPaste ? text : "打开“辅助功能”权限后，光标在输入框里时会直接输入")
-            scheduleHide(after: 4)
+            notify(.copied, "已复制，按 ⌘V 粘贴", detail: Typer.canPaste ? text : "打开“辅助功能”权限后，光标在输入框里时会直接输入", hideAfter: 4)
         }
     }
 
     private func refresh() {
         let state = dictation.state
         let on = state == .recording || state == .starting
-        statusItem.button?.image = Self.menuBarIcon(filled: on)
+        statusItem.button?.image = on ? Self.iconOn : Self.iconOff
         statusItem.button?.contentTintColor = on ? .systemRed : nil
         // 听写期间临时接管 Enter / Esc，结束后马上还给其他 App
         if state != .idle, sessionKeys.isEmpty {
-            let enter = { [weak self] in DispatchQueue.main.async { self?.enterPressed() } }
-            let esc = { [weak self] in DispatchQueue.main.async { self?.escPressed() } }
-            sessionKeys = [
-                HotKeys(id: 2, keyCode: UInt32(kVK_Return), modifiers: 0, press: enter),
-                HotKeys(id: 3, keyCode: UInt32(kVK_ANSI_KeypadEnter), modifiers: 0, press: enter),
-                HotKeys(id: 4, keyCode: UInt32(kVK_Escape), modifiers: 0, press: esc),
-            ].compactMap { $0 }
-        } else if state == .idle, !sessionKeys.isEmpty {
+            let enter = { [weak self] in if self?.dictation.state == .recording || self?.dictation.state == .starting { self?.toggle() } }
+            let esc = { [weak self] in if self?.dictation.state != .idle { self?.cancelled = true; self?.dictation.stop() } }
+            sessionKeys = [HotKeys(id: 2, keyCode: kVK_Return, press: enter), HotKeys(id: 3, keyCode: kVK_ANSI_KeypadEnter, press: enter),
+                           HotKeys(id: 4, keyCode: kVK_Escape, press: esc)].compactMap { $0 }
+        } else if state == .idle {
             sessionKeys.forEach { $0.unregister() }
             sessionKeys = []
         }
         switch state {
-        case .starting:
-            hideWork?.cancel()
-            overlay.listen(.loading)
-        case .recording:
-            hideWork?.cancel()
-            overlay.listen(.live)
-        case .finishing:
-            overlay.listen(.processing)
-        case .idle:
-            break
+        case .starting: hideWork?.cancel(); overlay.listen(.loading)
+        case .recording: hideWork?.cancel(); overlay.listen(.live)
+        case .finishing: overlay.listen(.processing)
+        case .idle: break
         }
     }
 
-    /// 菜单栏图标：麦克风 + 右边两行字（和 App 图标同一个意思：说的话变成字）。模板图，自动适配深浅色
+    /// 菜单栏图标：麦克风 + 右边两行字（和 App 图标一个意思：说的话变成字）。模板图，自动适配深浅色
+    private static let iconOn = menuBarIcon(filled: true), iconOff = menuBarIcon(filled: false)
     private static func menuBarIcon(filled: Bool) -> NSImage {
         let img = NSImage(size: NSSize(width: 21, height: 16), flipped: false) { _ in
             NSColor.black.set()
             let body = NSBezierPath(roundedRect: NSRect(x: 2.6, y: 6.2, width: 5.2, height: 8.8), xRadius: 2.6, yRadius: 2.6)
             if filled { body.fill() } else { body.lineWidth = 1.4; body.stroke() }
-            let holder = NSBezierPath()
-            holder.appendArc(withCenter: NSPoint(x: 5.2, y: 9.4), radius: 4.4, startAngle: 180, endAngle: 0, clockwise: false)
-            holder.move(to: NSPoint(x: 5.2, y: 5.0)); holder.line(to: NSPoint(x: 5.2, y: 2.2))
-            holder.move(to: NSPoint(x: 2.8, y: 1.6)); holder.line(to: NSPoint(x: 7.6, y: 1.6))
-            holder.lineWidth = 1.4
-            holder.lineCapStyle = .round
-            holder.stroke()
-            let lines = NSBezierPath()
-            lines.move(to: NSPoint(x: 12, y: 11)); lines.line(to: NSPoint(x: 19.5, y: 11))
-            lines.move(to: NSPoint(x: 12, y: 7)); lines.line(to: NSPoint(x: 17.5, y: 7))
-            lines.lineWidth = 1.6
-            lines.lineCapStyle = .round
-            lines.stroke()
+            let p = NSBezierPath()
+            p.appendArc(withCenter: NSPoint(x: 5.2, y: 9.4), radius: 4.4, startAngle: 180, endAngle: 0, clockwise: false)
+            for (a, b) in [((5.2, 5.0), (5.2, 2.2)), ((2.8, 1.6), (7.6, 1.6)), ((12, 11), (19.5, 11)), ((12, 7), (17.5, 7))] {
+                p.move(to: NSPoint(x: a.0, y: a.1))
+                p.line(to: NSPoint(x: b.0, y: b.1))
+            }
+            p.lineWidth = 1.5
+            p.lineCapStyle = .round
+            p.stroke()
             return true
         }
         img.isTemplate = true
@@ -504,30 +425,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return img
     }
 
-    private func scheduleHide(after s: Double) {
+    private func notify(_ kind: Overlay.Kind, _ text: String, detail: String = "", hideAfter s: Double) {
+        overlay.notify(kind, text, detail: detail)
         hideWork?.cancel()
-        let w = DispatchWorkItem { [weak self] in
-            guard let self, self.dictation.state == .idle else { return }
-            self.overlay.hide()
-        }
+        let w = DispatchWorkItem { [weak self] in if self?.dictation.state == .idle { self?.overlay.hide() } }
         hideWork = w
         DispatchQueue.main.asyncAfter(deadline: .now() + s, execute: w)
     }
-
-    private func alert(_ text: String) {
-        let a = NSAlert()
-        a.messageText = "本地听写"
-        a.informativeText = text
-        NSApp.activate(ignoringOtherApps: true)
-        a.runModal()
-    }
-
-    @objc private func openAccessibility() {
-        Typer.askForAccessibility()
-        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
-    }
-
-    @objc private func unloadModels() { dictation.unloadAll() }
-    @objc private func openLog() { NSWorkspace.shared.open(Config.logURL) }
-    @objc private func quit() { NSApp.terminate(nil) }
 }

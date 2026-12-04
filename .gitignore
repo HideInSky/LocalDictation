@@ -13,3 +13,4 @@ vendor/
 # 下载一半的文件、日志
 *.part
 *.log
+.bench/
