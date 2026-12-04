@@ -114,7 +114,7 @@
 export HOMEBREW_API_DOMAIN=https://mirrors.tuna.tsinghua.edu.cn/homebrew-bottles/api HOMEBREW_BOTTLE_DOMAIN=https://mirrors.tuna.tsinghua.edu.cn/homebrew-bottles && brew tap hideinsky/tap https://gitee.com/hideinsky/homebrew-tap.git && brew install --cask hideinsky/tap/local-dictation-cn && open -a 本地听写
 ```
 
-前面两个 `export` 让 Homebrew 从清华镜像下载 llama.cpp（不然要从国外的 ghcr.io 下，很慢）。模型在 App 里下载，自动用国内镜像 hf-mirror.com；App 里用 Homebrew 补装 whisper.cpp、llama.cpp 时，也会自动换成清华镜像。
+前面两个 `export` 让 Homebrew 用清华镜像（不然要连国外的服务器，很慢）。模型在 App 里下载，自动用国内镜像 hf-mirror.com。
 
 **在国外**（从 GitHub 下载）：
 
@@ -122,7 +122,7 @@ export HOMEBREW_API_DOMAIN=https://mirrors.tuna.tsinghua.edu.cn/homebrew-bottles
 brew install --cask HideInSky/tap/local-dictation && open -a 本地听写
 ```
 
-会顺便装好 AI 纠错要用的 [llama.cpp](https://github.com/ggml-org/llama.cpp)。还没有 Homebrew 的话，先按 [brew.sh](https://brew.sh) 装一个（国内可以用 [清华镜像的安装方法](https://mirrors.tuna.tsinghua.edu.cn/help/homebrew/)）。
+还没有 Homebrew 的话，先按 [brew.sh](https://brew.sh) 装一个（国内可以用 [清华镜像的安装方法](https://mirrors.tuna.tsinghua.edu.cn/help/homebrew/)）。
 
 以后更新：`brew upgrade --cask local-dictation-cn`（国内）或 `brew upgrade --cask local-dictation`（国外）
 
@@ -141,7 +141,7 @@ xattr -dr com.apple.quarantine /Applications/本地听写.app
 
 只有第一次要这样。签名是固定的，以后更新到新版本，「辅助功能」权限也不会丢。
 
-AI 纠错还要 llama.cpp。在下载窗口里下纠错模型时，有 [Homebrew](https://brew.sh) 的话会自动装好；没有的话先装 Homebrew，再点「安装」。
+Apple 芯片的 Mac 不用装 Homebrew：AI 纠错要用的 llama.cpp 已经打包在 App 里。Intel Mac 要先装 [Homebrew](https://brew.sh)，下载纠错模型时会自动用它装 llama.cpp。
 
 ### 方式三：自己从源码编译
 
@@ -165,7 +165,7 @@ AI 纠错还要 llama.cpp。在下载窗口里下纠错模型时，有 [Homebrew
 2. 点「下载推荐组合」= 阿里 SenseVoice + Qwen3.5 2B，共下载约 1.6 GB，用的时候占内存约 2.6 GB；也可以在每一行点「下载」单独下；
 3. 下载时有进度条、网速和剩余时间。关掉窗口也会在后台接着下，下好了会提示；
 4. 中断了没关系，点「继续下载」会从断点接着下。官方地址 huggingface.co 和国内镜像 hf-mirror.com 哪个快用哪个，都不用账号；
-5. 识别引擎会顺带下载 80 MB 的标点模型（加逗号、顿号用）；Whisper 和纠错模型要的 whisper.cpp、llama.cpp 会用 Homebrew 自动装。
+5. 识别引擎会顺带下载 80 MB 的标点模型（加逗号、顿号用）；纠错要的 llama.cpp 在 Apple 芯片的 Mac 上已经自带；Whisper 要的 whisper.cpp（以及 Intel Mac 上的 llama.cpp）会用 Homebrew 自动装。
 
 以后想加、换或删模型：菜单栏图标 →「设置…」→「识别」→「下载/卸载模型…」。已下载的模型旁边写着占多少硬盘，点「删除」，确认后删掉。模型存在 `~/Library/Application Support/LocalDictation/models/`。
 
@@ -223,7 +223,7 @@ Obsidian
 brew uninstall --cask --zap local-dictation-cn   # 国外装的把 -cn 去掉
 ```
 
-`--zap` 会连模型、词表、设置一起删掉。llama.cpp 不用了的话：`brew uninstall llama.cpp`。
+`--zap` 会连模型、词表、设置一起删掉。
 
 手动装的：退出 App，删除 `本地听写.app` 和 `~/Library/Application Support/LocalDictation`（模型和词表）。
 
@@ -253,7 +253,7 @@ build.sh                    编译 + 打包 + 安装
 - [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)：运行 SenseVoice / FireRed
 - [SenseVoice](https://github.com/FunAudioLLM/SenseVoice)（阿里）、[FireRedASR](https://github.com/FireRedTeam/FireRedASR)（小红书）
 - [whisper.cpp](https://github.com/ggerganov/whisper.cpp) + OpenAI Whisper
-- [llama.cpp](https://github.com/ggml-org/llama.cpp) + [chinese-text-correction-1.5b](https://huggingface.co/shibing624/chinese-text-correction-1.5b)、[Qwen3.5](https://huggingface.co/Qwen)
+- [llama.cpp](https://github.com/ggml-org/llama.cpp)（MIT，Apple 芯片版打包在 App 里）+ [Qwen3.5](https://huggingface.co/Qwen)
 - 拼音词表的思路参考了 [CapsWriter-Offline](https://github.com/HaujetZhao/CapsWriter-Offline)
 
 ## 许可

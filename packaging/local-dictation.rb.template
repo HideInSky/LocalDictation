@@ -9,7 +9,6 @@ cask "{{TOKEN}}" do
   homepage "{{HOMEPAGE}}"
 
   depends_on macos: :sonoma
-  depends_on formula: "llama.cpp" # 本机纠错模型用
 
   conflicts_with cask: "{{OTHER}}"
 

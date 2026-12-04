@@ -113,10 +113,23 @@ enum Corrector: String, CaseIterable {
 }
 
 enum Setup {
-    /// Homebrew 装的命令行工具（whisper-server / llama-server）
+    /// 命令行工具（whisper-server / llama-server）：先用 App 里自带的（Apple 芯片版带了 llama-server），
+    /// 没有再找 Homebrew 装的
     static func tool(_ name: String) -> String? {
-        ["/opt/homebrew/bin/", "/usr/local/bin/"].map { $0 + name }.first { FileManager.default.isExecutableFile(atPath: $0) }
+        if bundledRuns, let bundled = Bundle.main.path(forAuxiliaryExecutable: name),
+           FileManager.default.isExecutableFile(atPath: bundled) { return bundled }
+        return ["/opt/homebrew/bin/", "/usr/local/bin/"].map { $0 + name }.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
+
+    /// 自带的 llama-server 只有 Apple 芯片版：Intel Mac 跑不了，改用 Homebrew 装的
+    private static let bundledRuns: Bool = {
+        #if arch(arm64)
+        return true
+        #else
+        var translated: Int32 = 0, size = MemoryLayout<Int32>.size
+        return sysctlbyname("sysctl.proc_translated", &translated, &size, nil, 0) == 0 && translated == 1
+        #endif
+    }()
 }
 
 /// 菜单里的选择，存在 UserDefaults
