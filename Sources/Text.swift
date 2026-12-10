@@ -24,7 +24,14 @@ enum TextCleaner {
         regex(pattern).firstMatch(in: t, range: NSRange(t.startIndex..., in: t)) != nil
     }
 
-    static func hasLoop(_ t: String) -> Bool { matches(t, #"(.{2,20}?)\1{2,}"#) }
+    /// 整段文字里所有匹配的位置
+    static func allMatches(_ pattern: String, in t: String) -> [NSTextCheckingResult] {
+        regex(pattern).matches(in: t, range: NSRange(t.startIndex..., in: t))
+    }
+
+    /// 同一段话重复三遍以上（模型卡住了）
+    private static let loop = #"(.{2,20}?)\1{2,}"#
+    static func hasLoop(_ t: String) -> Bool { matches(t, loop) }
 
     /// 模型在静音时会编出来的话（“谢谢观看”“字幕由…提供”之类）
     private static let junk = [
@@ -35,8 +42,8 @@ enum TextCleaner {
     static func clean(_ raw: String) -> String {
         var t = sub(raw, #"<\|[^|]*\|>|\[(BLANK_AUDIO|MUSIC|Music|音乐|音樂)[^\]]*\]|[（(](音乐|音樂|笑声|掌声|(?i:music|laughs?))[)）]"#, "")
         t = sub(t, #"\s*\n\s*"#, " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        t = sub(t, #"(.{2,20}?)\1{2,}"#, "$1")
-        return matches(t, junk) ? "" : fullwidth(t)
+        t = sub(t, loop, "$1")
+        return matches(t, junk) ? "" : sub(sub(fullwidth(t), "[，、。](?=[：；！？])", ""), "[，、](?=。)", "") // “这样的。：” → “这样的：”
     }
 
     /// 中文用全角标点，去掉汉字之间多余的空格
@@ -63,8 +70,25 @@ enum TextCleaner {
     }
 
     /// 以中文为主（汉字比英文单词多）。英文为主的不重新加标点：标点模型会把英文标点换成全角，还会漏
+    static func hasChinese(_ s: String) -> Bool { s.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) } }
+
     static func mostlyChinese(_ s: String) -> Bool {
-        s.unicodeScalars.filter { (0x4E00...0x9FFF).contains($0.value) }.count > regex("[A-Za-z]+").numberOfMatches(in: s, range: NSRange(s.startIndex..., in: s))
+        s.unicodeScalars.filter { (0x4E00...0x9FFF).contains($0.value) }.count > allMatches("[A-Za-z]+", in: s).count
+    }
+
+    /// 标点模型给英文加的也是中文标点（“hello，how are you。”），整段都是英文时换回英文标点、句首和 I 大写
+    static func englishPunctuation(_ s: String) -> String {
+        guard !s.isEmpty, !hasChinese(s) else { return s }
+        var t = s
+        for (full, half) in [("，", ","), ("。", "."), ("？", "?"), ("！", "!"), ("；", ";"), ("：", ":"), ("、", ",")] {
+            t = t.replacingOccurrences(of: full, with: half + " ")
+        }
+        t = sub(sub(t, " {2,}", " "), " +([,.?!;:])", "$1").trimmingCharacters(in: .whitespaces)
+        t = sub(t, #"\bi\b"#, "I")
+        for m in allMatches(#"(?:^|[.?!]\s+)([a-z])"#, in: t).reversed() { // 句首字母大写
+            if let r = Range(m.range(at: 1), in: t) { t.replaceSubrange(r, with: t[r].uppercased()) }
+        }
+        return t
     }
 
     /// 切成句子：中文句末标点（连同后面的引号）处切；英文句点后面跟空格才切，免得切开 3.5 这种数字
@@ -107,6 +131,60 @@ enum TextCleaner {
         return merged.flatMap { $0.joined().count > max ? paragraphs(byLength: $0, target: max / 2) : [$0.reduce("", join)] }
     }
 
+    /// 中文数字写成阿拉伯数字：二十五 → 25，六百 → 600，百分之五十 → 50%，三分钟 → 3分钟。
+    /// 只换有十、百、千、万的多位数，和后面跟着时长单位的单个数字；“一下”“一些”“万一”“千万”“三三两两”这种不动。
+    static func arabicNumerals(_ s: String) -> String {
+        let run = "[零〇一二两三四五六七八九十百千万亿]+"
+        var t = s
+        for m in allMatches("百分之(\(run))", in: t).reversed() {
+            guard let r = Range(m.range, in: t), let n = chineseNumber(String(t[Range(m.range(at: 1), in: t)!])) else { continue }
+            t.replaceSubrange(r, with: "\(n)%")
+        }
+        for m in allMatches(run, in: t).reversed() {
+            guard let r = Range(m.range, in: t), let n = chineseNumber(String(t[r])) else { continue }
+            let word = t[r], after = t[r.upperBound...]
+            let multi = word.count >= 2 && word.contains { "十百千万亿".contains($0) }
+            let timed = word.count == 1 && n >= 2 && ["分钟", "秒", "小时", "个小时", "个月", "岁", "倍"].contains { after.hasPrefix($0) }
+            if multi || timed { t.replaceSubrange(r, with: String(n)) }
+        }
+        return t
+    }
+
+    /// 读一个规范写法的中文数字，读不懂（或者可能是别的意思）就返回 nil。
+    /// “二百五”“一万五”这种省掉末位单位的不认（可能是骂人的话，也可能是 205 / 250）。
+    static func chineseNumber(_ s: String) -> Int? {
+        let digit: [Character: Int] = ["零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9]
+        let small: [Character: Int] = ["十": 10, "百": 100, "千": 1000], big: [Character: Int] = ["万": 10_000, "亿": 100_000_000]
+        var total = 0, section = 0, pending: Int?, lastSmall = 10_000, lastBig = Int.max, afterZero = false
+        for c in s {
+            if let v = digit[c] {
+                if pending != nil { return nil } // 两个数字挨着：三三、四五
+                if v == 0 { if afterZero || (section == 0 && total == 0) { return nil }; afterZero = true; continue }
+                pending = v
+            } else if let u = small[c] {
+                guard u < lastSmall else { return nil } // 单位要从大到小
+                let n = pending ?? (u == 10 && section == 0 ? 1 : 0) // “十五”开头的十 = 一十
+                if n == 0 { return nil } // “百分”“千万”开头没有数字
+                section += n * u
+                (pending, lastSmall, afterZero) = (nil, u, false)
+            } else if let u = big[c] {
+                guard u < lastBig else { return nil }
+                section += pending ?? 0
+                if section == 0 { return nil } // “万一”
+                total += section * u
+                (section, pending, lastSmall, lastBig, afterZero) = (0, nil, 10_000, u, false)
+            } else { return nil }
+        }
+        if afterZero, pending == nil { return nil } // 末尾是零
+        if let n = pending {
+            if lastSmall > 10, lastSmall < 10_000, !afterZero { return nil } // 二百五、三千八
+            if lastSmall == 10_000, lastBig != Int.max, !afterZero { return nil } // 一万五
+            section += n
+        }
+        let value = total + section
+        return value > 0 ? value : nil
+    }
+
     /// 去口头禅（规则，不用模型）
     static func removeFillers(_ s: String) -> String {
         [("[嗯呃额]+[，,、。]?", ""), ("(^|[，。！？；])啊[，,、]", "$1"), ("那个([，,、]?那个)+[，,、]?", ""),
@@ -120,6 +198,11 @@ func editTable<T: Equatable>(_ a: [T], _ b: [T]) -> [[Int]] {
     var d = (0...a.count).map { i in (0...b.count).map { j in i == 0 ? j : (j == 0 ? i : 0) } }
     for i in a.indices { for j in b.indices { d[i + 1][j + 1] = min(d[i][j + 1] + 1, d[i + 1][j] + 1, d[i][j] + (a[i] == b[j] ? 0 : 1)) } }
     return d
+}
+
+/// 按下标把数组切成几段：bounds = [0, 3, 5] → items[0..<3]、items[3..<5]
+func slices<T>(_ items: [T], _ bounds: [Int]) -> [[T]] {
+    zip(bounds, bounds.dropFirst()).map { Array(items[$0..<$1]) }
 }
 
 /// 一个汉字的模糊拼音（无声调，z/zh、c/ch、s/sh、in/ing、en/eng 视为相同）；不是汉字返回 nil
@@ -146,6 +229,22 @@ enum Pinyin {
 struct Vocabulary {
     var terms: [String] = []
     var replacements: [(String, String)] = []
+
+    /// 自带的常用英文词：说中文时常夹的 AI、软件名和术语。
+    /// 用途：① 交给 Qwen3-ASR 当热词，让它往这些写法上认；② 统一大小写（FireRed 会输出 GEMINI、SKILL）。
+    /// 只做“字母完全一样、大小写不同”的替换，不做模糊纠正，免得把 still 改成 skill。
+    static let builtIn = """
+    Claude ChatGPT GPT OpenAI Anthropic Gemini DeepSeek Kimi Qwen Llama Cursor Copilot Codex Midjourney
+    GitHub Gitee Homebrew Python JavaScript TypeScript Swift SwiftUI Xcode HTML CSS JSON SQL API SDK MCP
+    prompt token skill agent session context workflow bug debug commit push PR Markdown
+    Notion Obsidian Figma Excel PPT Word Mac macOS iPhone iPad Windows Linux YouTube Twitter
+    """.split(whereSeparator: \.isWhitespace).map(String.init)
+
+    /// 给 Qwen3-ASR 的热词：自带的常用词 + 词表里的词，逗号分隔
+    static func hotwords() -> String {
+        var seen = Set<String>()
+        return (builtIn + load().terms).filter { !$0.contains(",") && seen.insert($0.lowercased()).inserted }.joined(separator: ",")
+    }
 
     static let template = """
     # 本地听写 · 词表
@@ -211,19 +310,49 @@ struct Vocabulary {
         try? lines.joined(separator: "\n").write(to: Config.vocabURL, atomically: true, encoding: .utf8)
     }
 
-    /// 先做“错的 => 对的”替换，再把读音相同的中文词、拼写接近的英文词换成词表里的写法
+    /// 先做“错的 => 对的”替换，再把读音相同的中文词、拼写接近的英文词换成词表里的写法，最后数字写成阿拉伯数字
     func apply(_ s: String) -> String {
-        latinFix(pinyinFix(replacements.reduce(s) { $0.replacingOccurrences(of: $1.0, with: $1.1) }))
+        TextCleaner.arabicNumerals(caseFix(latinFix(pinyinFix(replacements.reduce(s) { $0.replacingOccurrences(of: $1.0, with: $1.1) }))))
     }
+
+    /// 重新加标点时偶尔把词表里的中文词从中间断开（“太低，音炮了”），接回去
+    func rejoinTerms(_ s: String) -> String {
+        terms.filter { $0.count >= 2 && $0.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) } }.reduce(s) { text, term in
+            let pattern = term.map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: "[，、。；]?")
+            return TextCleaner.sub(text, pattern, NSRegularExpression.escapedTemplate(for: term))
+        }
+    }
+
+    /// 文字里每个匹配到的英文词交给 replacement 决定换成什么（nil = 不换）
+    private func replacingWords(_ text: String, _ pattern: String, _ replacement: (String) -> String?) -> String {
+        var out = text
+        for m in TextCleaner.allMatches(pattern, in: text).reversed() { // 从后往前换，前面的位置不会变
+            guard let r = Range(m.range, in: out), let new = replacement(String(out[r])) else { continue }
+            out.replaceSubrange(r, with: new)
+        }
+        return out
+    }
+
+    /// 自带常用词只统一大小写：GEMINI、gemini → Gemini。
+    /// 说的主要是英文时，本身就是普通英文单词的（skill、push、Word、Swift…）只改全大写的 SKILL、WORD，
+    /// 不然 “one word” 会变成 “one Word”，句首的 “Push” 会变成 “push”
+    func caseFix(_ text: String) -> String {
+        let english = !TextCleaner.hasChinese(text)
+        return replacingWords(text, "[A-Za-z][A-Za-z0-9]*") { w in
+            guard let t = Self.builtInByLower[w.lowercased()] else { return nil }
+            let ordinary = english && (t == t.lowercased() || Self.ordinaryWords.contains(t))
+            return !ordinary || (w.count > 1 && w == w.uppercased()) ? t : nil
+        }
+    }
+    private static let ordinaryWords: Set = ["Word", "Notion", "Swift", "Cursor", "Excel", "Llama"]
+    private static let builtInByLower = Dictionary(builtIn.map { ($0.lowercased(), $0) }, uniquingKeysWith: { a, _ in a })
 
     /// 例：词表里有 Obsidian，识别成 obsceian / obsidion 都换回来。4–7 个字母最多错 1 个，8 个以上最多错 2 个。
     func latinFix(_ text: String) -> String {
         let latin = terms.filter { t in t.count >= 3 && t.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || " -.".contains($0)) } }
         guard !latin.isEmpty else { return text }
-        var out = text
-        for m in TextCleaner.regex("[A-Za-z][A-Za-z0-9.\\-]*").matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
-            guard let r = Range(m.range, in: out) else { continue }
-            let word = String(out[r]), w = Array(word.lowercased())
+        return replacingWords(text, "[A-Za-z][A-Za-z0-9.\\-]*") { word in
+            let w = Array(word.lowercased())
             var best: (term: String, dist: Int)?
             for t in latin {
                 let tl = Array(t.lowercased())
@@ -232,9 +361,8 @@ struct Vocabulary {
                 let d = editTable(w, tl)[w.count][tl.count]
                 if d <= (tl.count >= 8 ? 2 : 1), d < (best?.dist ?? .max) { best = (t, d) }
             }
-            if let b = best, b.term != word { out.replaceSubrange(r, with: b.term) }
+            return best?.term
         }
-        return out
     }
 
     /// 例：词表里有“唯心主义”，识别成“威信主义”（拼音都是 wei xin zhu yi）就换回来
@@ -263,7 +391,7 @@ final class Polisher {
     private var loaded: Corrector?
     private var preparing: Task<Void, Error>?
 
-    var corrector: Corrector? { Prefs.corrector.isInstalled ? Prefs.corrector : Corrector.allCases.first { $0.isInstalled } }
+    var corrector: Corrector? { Corrector.installed }
 
     /// 启动纠错模型并预热（开口说话时就在后台做，说完时已经热好了）。同时多次调用只启动一次。
     func prepare() async throws {
@@ -296,7 +424,7 @@ final class Polisher {
     func polish(_ text: String) async throws -> String {
         try await prepare()
         guard let c = loaded else { return text }
-        let sentences = TextCleaner.regex("[^。！？；!?;]*[。！？；!?;]|[^。！？；!?;]+$").matches(in: text, range: NSRange(text.startIndex..., in: text))
+        let sentences = TextCleaner.allMatches("[^。！？；!?;]*[。！？；!?;]|[^。！？；!?;]+$", in: text)
         let jobs = sentences.map { (text as NSString).substring(with: $0.range) }.map { s -> (String, Task<String?, Error>?) in
             let core = s.trimmingCharacters(in: .whitespaces)
             return core.count < 4 ? (s, nil) : (core, Task { try await self.correct(core, c) })
@@ -341,10 +469,7 @@ final class Polisher {
             for j in jobs { cuts.append((try? await j.value) ?? []) }
         }
         var out: [[String]] = []
-        for (g, c) in zip(groups, cuts) {
-            let b = [0] + c + [g.count]
-            out += zip(b, b.dropFirst()).map { Array(g[$0..<$1]) }
-        }
+        for (g, c) in zip(groups, cuts) { out += slices(g, [0] + c + [g.count]) }
         return out
     }
 

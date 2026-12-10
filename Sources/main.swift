@@ -60,6 +60,7 @@ if args.count >= 4, args[1] == "--bench", let kind = EngineKind(rawValue: args[3
     MainActor.assumeIsolated {
         let d = Dictation(engine: kind)
         d.polishEnabled = args.contains("--polish")
+        d.recordWithoutMic = args.contains("--record")
         let t0 = Date()
         var loaded: Date?, stopAt: Date?
         d.onError = { print("ERROR", $0); exit(1) }

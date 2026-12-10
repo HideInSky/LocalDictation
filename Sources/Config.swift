@@ -9,6 +9,9 @@ enum Config {
     static let maxSegmentMs = 15_000.0      // 一句最长多久强制切开
     static let maxChunkMs = 25_000.0        // 每次送进模型的音频最长多久
     static let sensitivity: Float = 2.5     // 比底噪大几倍才算在说话
+    /// 再安静的房间，音量也要超过这个才算在说话。原来是 0.006：DJI MIC MINI 这种夹在衣服上的麦克风，
+    /// 轻声说的字只有 0.005 左右，句尾“怎么做”被当成没声音丢掉，轻声说一整句会“没听到说话”
+    static let minSpeechLevel: Float = 0.003
     static let memoryBudgetMB = 3000        // 识别引擎 + 纠错模型同时运行的内存上限
     static let idleShutdown: TimeInterval = 300 // 停用 5 分钟后自动释放模型内存（用户不用管）
     static let holdToTalk: TimeInterval = 0.45  // 按住快捷键超过这个时间，松开即停止
@@ -102,6 +105,8 @@ enum Corrector: String, CaseIterable {
     var charsPerSecond: Double { 135 } // 4 路并行时每秒能改多少字（实测）
     var path: String { Config.model("llm/Qwen3.5-2B-Q4_K_M.gguf") }
     var isInstalled: Bool { fileSize(path) > 500_000_000 }
+    /// 实际能用的：选中的装好了就用它，没装就用别的装好的；一个都没装是 nil
+    static var installed: Corrector? { Prefs.corrector.isInstalled ? Prefs.corrector : allCases.first { $0.isInstalled } }
 
     func messages(_ text: String) -> [[String: String]] {
         return [["role": "system", "content": """
@@ -181,8 +186,14 @@ enum Prefs {
         set { d.set(newValue, forKey: "showTranscribeOnLaunch") }
     }
 
+    /// 测试版：每次听写存一份录音和识别结果（“听写记录”窗口里看、标认错的词）
+    static var saveRecordings: Bool {
+        get { d.bool(forKey: "saveRecordings") }
+        set { d.set(newValue, forKey: "saveRecordings") }
+    }
+
     static func resetAll() {
-        for k in ["engine", "corrector", "micUID", "hotKeyCode", "hotKeyModifiers", "hotKeyLabel", "holdToTalk", "silenceMs", "polish", "showTranscribeOnLaunch"] {
+        for k in ["engine", "corrector", "micUID", "hotKeyCode", "hotKeyModifiers", "hotKeyLabel", "holdToTalk", "silenceMs", "polish", "showTranscribeOnLaunch", "saveRecordings"] {
             d.removeObject(forKey: k)
         }
     }

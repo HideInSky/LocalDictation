@@ -12,10 +12,7 @@ enum AudioFile {
         guard let track = try await asset.loadTracks(withMediaType: .audio).first else { throw Failure("这个文件里没有声音") }
         return try await Task.detached(priority: .userInitiated) {
             let reader = try AVAssetReader(asset: asset)
-            let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
-                AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 32,
-                AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false, AVLinearPCMIsBigEndianKey: false,
-            ])
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: speechAudioSettings)
             reader.add(output)
             guard reader.startReading() else { throw Failure("读不了这个文件：\(reader.error?.localizedDescription ?? "")") }
             var samples: [Float] = []
@@ -85,8 +82,8 @@ final class FileTranscriber {
             done += Double(c.count) / 16000
             onProgress(min(done / total, 1) * asrShare, "正在识别 \(TranscribeWindow.clock(min(done, total))) / \(TranscribeWindow.clock(total))", parts.joined(separator: "\n\n"))
         }
-        if dictation.state == .idle { engine.unload() } // 先放掉识别模型，再开纠错模型，内存不会叠在一起
-        else if !reuse { engine.unload() }
+        // 先放掉识别模型，再开纠错模型，内存不会叠在一起（听写正在用这个引擎时不放）
+        if dictation.state == .idle || !reuse { engine.unload() }
 
         var sentences = parts.flatMap(TextCleaner.sentences)
         guard let corrector, !cancelled, !sentences.isEmpty else { return TextCleaner.paragraphs(byLength: sentences).joined(separator: "\n\n") }
@@ -111,7 +108,6 @@ final class FileTranscriber {
         if dictation.state == .idle { dictation.polisher.unload() }
         return paragraphs.joined(separator: "\n\n")
     }
-
 }
 
 /// 可以把文件拖进来、也可以点一下选文件的虚线框
@@ -484,7 +480,6 @@ final class TranscribeWindow: NSObject, NSWindowDelegate {
     }
 
     @objc private func openSetup() { ModelsWindow.shared.show() }
-
 
     func windowDidBecomeKey(_ notification: Notification) { if job == nil { refreshChoices() } } // 下载完模型回来时刷新
 }

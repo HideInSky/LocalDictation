@@ -127,6 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var cancelled = false, startedByPress = false
     private var lastText = ""
     private var pressedAt: Date?
+    private var listeningSince: Date? // 真正开始听（模型加载好、麦克风打开）的时间
     private var hideWork: DispatchWorkItem?
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -137,6 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refresh()
         if !registerHotKey() { notify(.warning, "快捷键 \(Prefs.hotKeyLabel) 被别的 App 占用了", detail: "可以点菜单栏图标开始听写，或在“设置”里换一个", hideAfter: 8) }
         SettingsWindow.shared.app = self
+        RecordingsWindow.shared.dictation = dictation
         LoginItem.enableOnFirstLaunch()
 
         dictation.onChange = { [weak self] in self?.refresh() }
@@ -153,6 +155,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !Prefs.engine.isInstalled { beginSetup() } else if !Typer.canPaste { Typer.askForAccessibility() }
         // 开机自动启动时不弹窗；自己双击打开时，按设置决定要不要显示转写窗口
         if Prefs.showTranscribeOnLaunch, !LoginItem.launchedAtLogin { openTranscribe() }
+        if CommandLine.arguments.contains("--recordings") { RecordingsWindow.shared.show() } // open -a 本地听写 --args --recordings
     }
 
     /// 已经在运行时又双击打开 App：再显示转写面板
@@ -181,7 +184,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         AudioInputs.refresh() // 在后台查，下次打开菜单时就是最新的
-        let on = dictation.state == .recording || dictation.state == .starting
+        let on = dictation.isListening
         add(to: menu, (on ? "停止听写　" : "开始听写　") + Prefs.hotKeyLabel, #selector(toggle)).image = symbol(on ? "stop.circle" : "mic")
         add(to: menu, "说完按 Enter 输入 · Esc 取消", nil)
         add(to: menu, "复制上次听写的文字", lastText.isEmpty ? nil : #selector(copyLast))
@@ -224,6 +227,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         add(to: menu, "打开“辅助功能”权限设置…", #selector(openAccessibility))
         add(to: menu, "查看日志", #selector(openLog))
+        if Prefs.saveRecordings { add(to: menu, "听写记录（测试版）…", #selector(openRecordings)) }
         add(to: menu, "设置…", #selector(openSettings)).keyEquivalent = "," // 下载模型、模型参数都在设置的“识别”页里
         menu.addItem(.separator())
         add(to: menu, "退出本地听写", #selector(quit)) // 不设快捷键，只能从菜单里点退出
@@ -256,9 +260,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func setEngine(_ kind: EngineKind) -> Bool {
         guard kind.isInstalled else { beginSetup(); return false }
         guard dictation.state == .idle else { return false }
+        useEngine(kind)
+        return true
+    }
+
+    /// 记下选择并换上这个引擎（正在听写时只记下，下次生效）
+    private func useEngine(_ kind: EngineKind) {
         Prefs.engine = kind
         dictation.switchEngine(kind)
-        return true
     }
 
     /// 换纠错模型；nil = 不用 AI 纠错
@@ -294,6 +303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func openTranscribe() { TranscribeWindow.shared.show(dictation) }
     @objc private func editVocab() { _ = Vocabulary.entries(); open(Config.vocabURL, with: "/System/Applications/TextEdit.app") }
     @objc private func openLog() { NSWorkspace.shared.open(Config.logURL) }
+    @objc private func openRecordings() { RecordingsWindow.shared.show() }
     @objc private func quit() { NSApp.terminate(nil) }
 
     @objc private func openAccessibility() {
@@ -308,10 +318,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let d = ModelDownloader.shared
         d.onInstalled = { [weak self] item in
             guard let self else { return }
-            if !Prefs.engine.isInstalled, let k = EngineKind(rawValue: item.id), k.isInstalled { // 当前引擎没装：换成刚下好的
-                Prefs.engine = k
-                dictation.switchEngine(k)
-            }
+            if !Prefs.engine.isInstalled, let k = EngineKind(rawValue: item.id), k.isInstalled { useEngine(k) } // 当前引擎没装：换成刚下好的
             guard item.id != "punct" else { return }
             notify(.done, "\(item.title) 下载好了", detail: Prefs.engine.isInstalled ? "在任何地方按 \(Prefs.hotKeyLabel) 开始说话" : "", hideAfter: 5)
             if Prefs.engine.isInstalled, !Typer.canPaste { Typer.askForAccessibility() }
@@ -319,10 +326,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         d.onRemoving = { [weak self] item in
             guard let self, dictation.state == .idle else { return }
             dictation.unloadAll() // 正在用的引擎、纠错服务先停掉，下次用时再加载
-            if item.id == Prefs.engine.rawValue, let k = EngineKind.allCases.first(where: { $0.rawValue != item.id && $0.isInstalled }) {
-                Prefs.engine = k
-                dictation.switchEngine(k)
-            }
+            if item.id == Prefs.engine.rawValue, let k = EngineKind.allCases.first(where: { $0.rawValue != item.id && $0.isInstalled }) { useEngine(k) }
         }
     }
 
@@ -335,9 +339,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         toggle()
     }
 
+    /// 按住说话：松开时已经在听、而且真正听了 0.45 秒以上才停。
+    /// 模型还在加载时（Qwen3-ASR 要 1.5 秒）就松开，算“按一下”，接着听——
+    /// 不然麦克风一打开就停了，提示“没听到说话”
     private func hotKeyUp() {
         defer { pressedAt = nil }
-        guard Prefs.holdToTalk, startedByPress, let t = pressedAt, Date().timeIntervalSince(t) >= Config.holdToTalk else { return }
+        guard Prefs.holdToTalk, startedByPress, dictation.state == .recording, let t = pressedAt, let since = listeningSince,
+              Date().timeIntervalSince(max(t, since)) >= Config.holdToTalk else { return }
         startedByPress = false
         dictation.stop()
     }
@@ -381,12 +389,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func refresh() {
         let state = dictation.state
-        let on = state == .recording || state == .starting
+        let on = dictation.isListening
+        if state == .recording { listeningSince = listeningSince ?? Date() } else { listeningSince = nil }
         statusItem.button?.image = on ? Self.iconOn : Self.iconOff
         statusItem.button?.contentTintColor = on ? .systemRed : nil
         // 听写期间临时接管 Enter / Esc，结束后马上还给其他 App
         if state != .idle, sessionKeys.isEmpty {
-            let enter = { [weak self] in if self?.dictation.state == .recording || self?.dictation.state == .starting { self?.toggle() } }
+            let enter = { [weak self] in if self?.dictation.isListening == true { self?.toggle() } }
             let esc = { [weak self] in if self?.dictation.state != .idle { self?.cancelled = true; self?.dictation.stop() } }
             sessionKeys = [HotKeys(id: 2, keyCode: kVK_Return, press: enter), HotKeys(id: 3, keyCode: kVK_ANSI_KeypadEnter, press: enter),
                            HotKeys(id: 4, keyCode: kVK_Escape, press: esc)].compactMap { $0 }

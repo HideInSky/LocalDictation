@@ -14,3 +14,11 @@ vendor/
 *.part
 *.log
 .bench/
+
+# 录音不进仓库（测试和听写录音都是个人的）
+*.wav
+*.m4a
+*.mp3
+*.aac
+*.flac
+*.caf

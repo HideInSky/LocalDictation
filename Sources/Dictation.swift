@@ -11,6 +11,8 @@ final class Dictation {
     enum State { case idle, starting, recording, finishing }
 
     private(set) var state = State.idle
+    /// 正在开麦或在听（还没说完）
+    var isListening: Bool { state == .starting || state == .recording }
     private(set) var engine: ASREngine
     private(set) var text = "" // 这次听写识别好的全部文字（停止后是断好句、分好段的）
     private var pieces: [String] = [] // 每次停顿识别出的一小段
@@ -20,6 +22,7 @@ final class Dictation {
     private var generation = 0 // 说完以后还没回来的分段结果作废
     let polisher = Polisher()
     var polishEnabled = true // 命令行测试时可关
+    var recordWithoutMic = false // 命令行测试：用文件里的声音模拟听写时也存录音
 
     private let mic = Microphone()
     private let segmenter = Segmenter()
@@ -28,6 +31,9 @@ final class Dictation {
     private var busy = false, stopRequested = false
     private var idleTimer: Timer?
     private var vocab = Vocabulary()
+    private var recorded: [Float] = []   // 测试版“保存听写录音”打开时，这次说的全部声音
+    private var rawPieces: [String] = [] // 每段的原始识别结果，跟录音一起存
+    private var recordThis = false
 
     var onChange: () -> Void = {}
     var onError: (String) -> Void = { _ in }
@@ -64,6 +70,9 @@ final class Dictation {
         splitting = nil
         generation += 1
         vocab = Vocabulary.load()
+        recorded = []
+        rawPieces = []
+        recordThis = (withMic || recordWithoutMic) && Prefs.saveRecordings
         onChange()
         if correctorFits { Task { try? await polisher.prepare() } } // 纠错模型在后台加载，不耽误开口
         Task { [weak self] in
@@ -103,6 +112,7 @@ final class Dictation {
 
     func feed(_ samples: [Float]) {
         guard state == .recording else { return }
+        if recordThis { recorded.append(contentsOf: samples) }
         segmenter.push(samples)
         if !segmenter.inSpeech, segmenter.idleMs >= max(Config.paragraphPauseMs, Prefs.silenceMs + 300) { closeParagraph() }
     }
@@ -122,6 +132,11 @@ final class Dictation {
             busy = true
             Task {
                 text = await assemble()
+                if recordThis {
+                    Recordings.save(samples: recorded, engine: engine.kind.title, corrector: correctorFits ? polisher.corrector?.title : nil,
+                                    raw: rawPieces, text: text)
+                    recorded = []
+                }
                 busy = false
                 state = .idle
                 onChange()
@@ -141,7 +156,9 @@ final class Dictation {
     private func finalize(_ sentences: [[Float]]) async {
         let t0 = Date()
         do {
-            var t = vocab.apply(TextCleaner.removeFillers(try await transcribe(sentences)))
+            let rawText = try await transcribe(sentences)
+            rawPieces.append(rawText)
+            var t = vocab.apply(TextCleaner.removeFillers(rawText))
             let asr = Date().timeIntervalSince(t0)
             if correctorFits, t.count >= 2 {
                 do { t = vocab.apply(try await polisher.polish(t)) } catch { log("polish failed: \(error.localizedDescription)") }
@@ -165,7 +182,7 @@ final class Dictation {
     private func repunctuate(_ chunks: [String]) async -> String {
         let t = chunks.reduce("", TextCleaner.join)
         guard TextCleaner.mostlyChinese(t), chunks.count > 1 || !t.contains("，") else { return t }
-        return TextCleaner.clean(await Punctuator.shared.add(TextCleaner.stripPunctuation(t)))
+        return vocab.rejoinTerms(TextCleaner.clean(await Punctuator.shared.add(TextCleaner.stripPunctuation(t))))
     }
 
     /// 边说边分段：还没定段的文字够 6 句、100 字了，就让模型找换话题的地方。找到的话，最后一处之前的都定下来，
@@ -182,8 +199,7 @@ final class Dictation {
             var cuts = Self.sensible((try? await polisher.cutPoints(s)) ?? [], s)
             if cuts.isEmpty, s.count > 20 { cuts = [s.count - 5] } // 一直没换话题：前面的先定下来，免得越攒越长
             guard let last = cuts.last, gen == generation else { return }
-            let b = [0] + cuts
-            settled += zip(b, b.dropFirst()).map { Array(s[$0..<$1]) }
+            settled += slices(s, [0] + cuts)
             tail = [s[last...].reduce("", TextCleaner.join)] + tail[n...]
             log(String(format: "split while speaking: %d sentences → %d paragraphs settled in %.2fs", s.count, cuts.count, Date().timeIntervalSince(t0)))
         }
@@ -226,11 +242,8 @@ final class Dictation {
                 groups += TextCleaner.paragraphs(byLength: s, target: target).map { [$0] } // 说完不再等模型，按长度分
             } else if splitsByMeaning { // 一口气说了很久、中间没停顿：只能现在按意思分
                 if s.count > 12, let g = try? await polisher.paragraphs(s) { groups += g } // 很长：分几组同时分
-                else if let c = try? await polisher.cutPoints(s) {
-                    let cuts = Self.sensible(c, s)
-                    let b = [0] + cuts + [s.count]
-                    groups += zip(b, b.dropFirst()).map { Array(s[$0..<$1]) }
-                } else { groups.append(s) }
+                else if let c = try? await polisher.cutPoints(s) { groups += slices(s, [0] + Self.sensible(c, s) + [s.count]) }
+                else { groups.append(s) }
             } else { groups.append(s) }
             paragraphs = TextCleaner.tidy(groups, min: target / 3, max: target * 2)
         } else {

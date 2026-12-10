@@ -24,7 +24,7 @@ final class Segmenter {
 
     private func frame(_ f: ArraySlice<Float>) {
         let level = (f.reduce(0) { $0 + $1 * $1 } / Float(f.count)).squareRoot()
-        let voiced = level > max(0.006, noise * Config.sensitivity)
+        let voiced = level > max(Config.minSpeechLevel, noise * Config.sensitivity)
         if !voiced || frames == nil {
             let a: Float = level < noise ? 0.2 : 0.02
             noise = min(0.05, max(0.0005, noise * (1 - a) + level * a))
@@ -47,21 +47,22 @@ final class Segmenter {
         else if ms >= Config.maxSegmentMs { end(continuing: true) }
     }
 
-    private func end(continuing: Bool) {
+    /// 有声音不到 minSpeechMs 的一段当成咔哒声、呼吸声丢掉
+    private func end(continuing: Bool, minSpeechMs: Int = 250) {
         guard var kept = frames else { return }
         kept.removeLast(min(max(0, silentMs / 30 - 7), kept.count)) // 句尾只留 ~200 ms 静音
         let speech = speechMs
         idleMs = silentMs
         frames = continuing ? [] : nil
         voicedRun = 0; silentMs = 0; speechMs = 0
-        if speech >= 250 { onSegment(kept.flatMap { $0 }) }
+        if speech >= minSpeechMs { onSegment(kept.flatMap { $0 }) }
     }
 
-    /// 停止时把没说完的那句交出去
+    /// 停止时把没说完的那句交出去。说完马上按停止的最后几个字（“怎么做”）往往很短，门槛放低一点
     func flush() {
         if frames != nil, !pending.isEmpty { frames!.append(pending + [Float](repeating: 0, count: 480 - pending.count)) }
         pending = []
-        if frames?.isEmpty == false { end(continuing: false) }
+        if frames?.isEmpty == false { end(continuing: false, minSpeechMs: 150) }
         frames = nil
     }
 }
@@ -96,6 +97,10 @@ enum AudioInputs {
 }
 
 // MARK: - 麦克风
+
+/// 让系统直接转成识别要的格式：16 kHz 单声道 Float32（麦克风和音频文件共用）
+let speechAudioSettings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 32,
+                                          AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false, AVLinearPCMIsBigEndianKey: false]
 
 /// 只让第一次 resume 生效（麦克风打开成功、出错、超时三者谁先到算谁）
 private final class Once: @unchecked Sendable {
@@ -136,8 +141,7 @@ final class Microphone: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, 
         guard let device = uid.flatMap(AVCaptureDevice.init(uniqueID:)) ?? AVCaptureDevice.default(for: .audio),
               let input = try? AVCaptureDeviceInput(device: device) else { throw Failure("找不到可用的麦克风") }
         let output = AVCaptureAudioDataOutput()
-        output.audioSettings = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 32,
-                                AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false, AVLinearPCMIsBigEndianKey: false]
+        output.audioSettings = speechAudioSettings
         output.setSampleBufferDelegate(self, queue: queue)
         let s = AVCaptureSession()
         guard s.canAddInput(input), s.canAddOutput(output) else { throw Failure("打不开麦克风 \(device.localizedName)") }

@@ -61,6 +61,7 @@ final class Overlay: NSObject {
     private let detail = NSTextField(wrappingLabelWithString: "")
     private var timer: Timer?
     private var visible = false
+    private var size = NSSize.zero // 现在的大小（切换空间时按它重新摆位置）
 
     override init() {
         super.init()
@@ -72,7 +73,9 @@ final class Overlay: NSObject {
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
         panel.appearance = NSAppearance(named: .darkAqua)
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        // 别的 App 全屏时也要浮在最上面：canJoinAllApplications（macOS 13 起）让它能进别的 App 的全屏空间。
+        // 不能带 .stationary：带了它，全屏的 Chrome 上就看不到（实测日志 onActiveSpace=false）
+        panel.collectionBehavior = [.canJoinAllSpaces, .canJoinAllApplications, .fullScreenAuxiliary, .ignoresCycle]
         panel.contentView = glass
 
         // 深色毛玻璃：后面的内容被虚化、压暗，线条在任何背景上都清楚
@@ -91,6 +94,23 @@ final class Overlay: NSObject {
         detail.maximumNumberOfLines = 2
         detail.lineBreakMode = .byTruncatingTail
         for v in [tint, mic, wave, icon, title, detail] { glass.addSubview(v) }
+
+        // 显示期间切换 App、切换桌面或全屏空间：跟过去，放回鼠标所在屏幕的下方正中
+        let center = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification] {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.follow() }
+            }
+        }
+    }
+
+    private func follow() {
+        guard visible else { return }
+        place()
+        panel.orderFrontRegardless()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [panel] in
+            log("overlay follow: onActiveSpace=\(panel.isOnActiveSpace) front=\(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?")")
+        }
     }
 
     /// 听写中：显示麦克风和声波
@@ -170,10 +190,8 @@ final class Overlay: NSObject {
 
     /// 放在鼠标所在屏幕的下方正中；毛玻璃和压暗层都裁成同样的圆角，四个角外面什么都没有
     private func layout(_ s: NSSize, radius: CGFloat) {
-        let mouse = NSEvent.mouseLocation
-        if let vf = (NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main)?.visibleFrame {
-            panel.setFrame(NSRect(x: round(vf.midX - s.width / 2), y: vf.minY + 56, width: s.width, height: s.height), display: false)
-        }
+        size = s
+        place()
         let edge = radius * 2 + 1
         let mask = NSImage(size: NSSize(width: edge, height: edge), flipped: false) { rect in
             NSColor.black.setFill()
@@ -187,9 +205,20 @@ final class Overlay: NSObject {
         tint.layer?.cornerRadius = radius
     }
 
+    /// 鼠标所在屏幕的下方正中（全屏 App 没有程序坞，visibleFrame 会变，所以每次重新算）
+    private func place() {
+        let mouse = NSEvent.mouseLocation
+        if let vf = (NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main)?.visibleFrame {
+            panel.setFrame(NSRect(x: round(vf.midX - size.width / 2), y: vf.minY + 56, width: size.width, height: size.height), display: true)
+        }
+    }
+
     private func present() {
         panel.orderFrontRegardless()
         guard !visible else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [panel] in // 记一下是否真的显示出来了（全屏 App 上排查用）
+            log("overlay shown: onActiveSpace=\(panel.isOnActiveSpace) visible=\(panel.occlusionState.contains(.visible)) front=\(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?")")
+        }
         visible = true
         panel.alphaValue = 0
         NSAnimationContext.runAnimationGroup { ctx in

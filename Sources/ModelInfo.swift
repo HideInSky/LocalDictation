@@ -33,7 +33,7 @@ final class ModelInfoWindow: NSObject, NSWindowDelegate {
 
         let engineRows = EngineKind.allCases.map { k in
             let s = k.stats
-            return [k.title, s.zh, s.en, s.mixed, s.wait, String(format: "%.2g GB", Double(k.memoryMB) / 1000), s.download, k.isInstalled ? "✓ 已下载" : "未下载"]
+            return [k.title, s.zh, s.en, s.mixed, s.wait, Self.gb(k.memoryMB), s.download, Self.installed(k.isInstalled)]
         }
         let col = sortColumn
         let engines = table(
@@ -47,12 +47,12 @@ final class ModelInfoWindow: NSObject, NSWindowDelegate {
         engines.row(at: first - 1).bottomPadding = 14
         let correctorRows: [[String]] = [["纠错模型", "做什么", "", "", "每句多等", "运行内存", "下载大小", ""]] + Corrector.allCases.map { c in
             let s = c.stats
-            return [c.title, s.role, "", "", s.wait, String(format: "%.2g GB", Double(c.memoryMB) / 1000), s.download, c.isInstalled ? "✓ 已下载" : "未下载"]
+            return [c.title, s.role, "", "", s.wait, Self.gb(c.memoryMB), s.download, Self.installed(c.isInstalled)]
         }
         for (r, row) in correctorRows.enumerated() {
             engines.addRow(with: row.enumerated().map { i, text in
                 r == 0 ? cell(text, color: .secondaryLabelColor, size: 11.5)
-                    : cell(text, color: text == "未下载" ? .tertiaryLabelColor : text.hasPrefix("✓") ? .systemGreen : .labelColor, size: 13, bold: i == 0)
+                    : cell(text, color: Self.color(text), size: 13, bold: i == 0)
             })
             engines.mergeCells(inHorizontalRange: NSRange(location: 1, length: 3), verticalRange: NSRange(location: first + r, length: 1))
         }
@@ -109,8 +109,7 @@ final class ModelInfoWindow: NSObject, NSWindowDelegate {
         let grid = NSGridView(views: [heads] + rows.map { row in
             row.enumerated().map { i, text in
                 let isBest = best.contains(i) && number(text) == rows.map { number($0[i]) }.min()
-                let color: NSColor = text == "未下载" ? .tertiaryLabelColor : text.hasPrefix("✓") ? .systemGreen : .labelColor
-                return cell(text, color: color, size: 13, bold: i == 0 || isBest)
+                return cell(text, color: Self.color(text), size: 13, bold: i == 0 || isBest)
             }
         })
         grid.rowSpacing = 8
@@ -118,6 +117,11 @@ final class ModelInfoWindow: NSObject, NSWindowDelegate {
         grid.row(at: 0).bottomPadding = 2
         return grid
     }
+
+    private static func gb(_ mb: Int) -> String { String(format: "%.2g GB", Double(mb) / 1000) }
+    private static func installed(_ yes: Bool) -> String { yes ? "✓ 已下载" : "未下载" }
+    /// “已下载”绿色，“未下载”淡灰，其余正常颜色
+    private static func color(_ text: String) -> NSColor { text == "未下载" ? .tertiaryLabelColor : text.hasPrefix("✓") ? .systemGreen : .labelColor }
 
     private func cell(_ s: String, color: NSColor, size: CGFloat, bold: Bool = false) -> NSTextField {
         let l = NSTextField(labelWithString: s)

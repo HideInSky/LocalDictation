@@ -38,7 +38,7 @@ final class Punctuator: @unchecked Sendable { // model 只在 queue 上碰
                 }
                 guard let m = model, let out = SherpaOfflinePunctuationAddPunct(m, text) else { return cont.resume(returning: text) }
                 defer { SherpaOfflinePunctuationFreeText(out) }
-                cont.resume(returning: String(cString: out))
+                cont.resume(returning: TextCleaner.englishPunctuation(String(cString: out)))
             }
         }
     }
@@ -165,6 +165,7 @@ final class WhisperEngine: ASREngine {
 final class SherpaEngine: ASREngine {
     let kind: EngineKind
     private var recognizer: OpaquePointer?
+    private var hotwords = ""
     private let punct = Punctuator.shared
     private var cStrings: [UnsafeMutablePointer<CChar>] = []
     private let queue = DispatchQueue(label: "sherpa-asr")
@@ -183,7 +184,12 @@ final class SherpaEngine: ASREngine {
     }
 
     func prepare() async throws {
+        let hot = kind == .qwen3 ? Vocabulary.hotwords() : ""
         try await run { [self] in
+            if let rec = recognizer, hot != hotwords { // 词表改了：Qwen3-ASR 要带着新热词重新加载
+                SherpaOnnxDestroyOfflineRecognizer(rec); recognizer = nil
+            }
+            hotwords = hot
             guard recognizer == nil else { return }
             guard kind.isInstalled else { throw Failure("还没下载 \(kind.title)，请在菜单里点“下载/卸载模型”") }
             let t0 = Date()
@@ -209,6 +215,7 @@ final class SherpaEngine: ASREngine {
                 cfg.model_config.qwen3_asr.temperature = 1e-6
                 cfg.model_config.qwen3_asr.top_p = 0.8
                 cfg.model_config.qwen3_asr.seed = 42
+                cfg.model_config.qwen3_asr.hotwords = c(hotwords) // 常用英文词 + 词表，让它往这些写法上认
             case .fireRedAED:
                 cfg.model_config.tokens = c(kind.file("tokens.txt"))
                 cfg.model_config.fire_red_asr.encoder = c(kind.file("encoder.int8.onnx"))

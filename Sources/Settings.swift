@@ -38,6 +38,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     private var hotKeyNote: NSTextField?
     private var pauseLabel: NSTextField?
     private let labelWidth: CGFloat = 130, controlWidth: CGFloat = 340
+    private static let hotKeyHelp = "点左边的按钮，再按下想用的组合键（要带 ⌃ ⌥ ⌘ 里至少一个）。"
 
     func show() {
         if window == nil {
@@ -84,14 +85,12 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     // MARK: 三页
 
     private func general() -> NSView {
-        let hk = NSButton(title: Prefs.hotKeyLabel, target: self, action: #selector(recordHotKey))
-        hk.bezelStyle = .push
+        let hk = button(Prefs.hotKeyLabel, #selector(recordHotKey))
         hk.widthAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
         hotKeyButton = hk
-        let reset = NSButton(title: "恢复默认", target: self, action: #selector(resetHotKey))
-        reset.bezelStyle = .push
+        let reset = button("恢复默认", #selector(resetHotKey))
         reset.isEnabled = Prefs.hotKeyLabel != Config.defaultHotKey.label
-        let note = hint("点左边的按钮，再按下想用的组合键（要带 ⌃ ⌥ ⌘ 里至少一个）。")
+        let note = hint(Self.hotKeyHelp)
         hotKeyNote = note
 
         let mic = NSPopUpButton()
@@ -129,7 +128,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         // AI 纠错：识别完改同音错字；Qwen3.5 2B 还会边说边按意思分段
         let corrector = NSPopUpButton()
         corrector.addItem(withTitle: "不用")
-        let active: Corrector? = Prefs.polish ? (Prefs.corrector.isInstalled ? Prefs.corrector : Corrector.allCases.first(where: \.isInstalled)) : nil
+        let active = Prefs.polish ? Corrector.installed : nil
         for c in Corrector.allCases {
             corrector.addItem(withTitle: c.isInstalled ? c.title : "\(c.title)（未下载）")
             corrector.lastItem?.representedObject = c.rawValue
@@ -151,18 +150,14 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         slider.numberOfTickMarks = 12
         slider.allowsTickMarkValuesOnly = true
         slider.widthAnchor.constraint(equalToConstant: 220).isActive = true
-        let value = NSTextField(labelWithString: String(format: "%.1f 秒", Double(Prefs.silenceMs) / 1000))
+        let value = NSTextField(labelWithString: Self.pauseText)
         value.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
         pauseLabel = value
 
-        let words = NSButton(title: "编辑词表…", target: self, action: #selector(openWords))
-        words.bezelStyle = .push
-        let transcribe = NSButton(title: "转写音频文件…", target: self, action: #selector(openTranscribe))
-        transcribe.bezelStyle = .push
-        let info = NSButton(title: "查看模型参数…", target: self, action: #selector(openModelInfo))
-        info.bezelStyle = .push
-        let models = NSButton(title: "下载/卸载模型…", target: self, action: #selector(openModels))
-        models.bezelStyle = .push
+        let words = button("编辑词表…", #selector(openWords))
+        let transcribe = button("转写音频文件…", #selector(openTranscribe))
+        let info = button("查看模型参数…", #selector(openModelInfo))
+        let models = button("下载/卸载模型…", #selector(openModels))
 
         return page([
             ("识别引擎", engine, hint(current.note)),
@@ -186,17 +181,17 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         github.contentTintColor = .linkColor
         github.toolTip = "https://github.com/HideInSky"
 
-        let log = NSButton(title: "查看日志", target: self, action: #selector(openLog))
-        log.bezelStyle = .push
-        let folder = NSButton(title: "打开模型文件夹", target: self, action: #selector(openFolder))
-        folder.bezelStyle = .push
-        let reset = NSButton(title: "恢复全部默认设置…", target: self, action: #selector(resetAll))
-        reset.bezelStyle = .push
+        let log = button("查看日志", #selector(openLog))
+        let folder = button("打开模型文件夹", #selector(openFolder))
+        let records = button("听写记录…", #selector(openRecordings))
+        let reset = button("恢复全部默认设置…", #selector(resetAll))
 
         return page([
             ("", title, privacy),
             ("", hstack([author, github]), nil),
             ("", hstack([log, folder]), hint("遇到问题时，把日志发给作者。日志里只有用了什么模型、花了多久，没有你说的话。")),
+            ("", hstack([check("保存每次听写的录音（测试版）", Prefs.saveRecordings, #selector(toggleRecordings(_:))), records]),
+             hint("录音和识别结果只存在这台 Mac 上。在“听写记录”里可以回放，选中认错的词写上应该是什么。录音加起来超过 500 MB 会自动删最旧的。")),
             ("", reset, nil),
         ])
     }
@@ -241,6 +236,12 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         let s = NSStackView(views: views)
         s.spacing = 8
         return s
+    }
+
+    private func button(_ title: String, _ action: Selector) -> NSButton {
+        let b = NSButton(title: title, target: self, action: action)
+        b.bezelStyle = .push
+        return b
     }
 
     private func check(_ title: String, _ on: Bool, _ action: Selector) -> NSButton {
@@ -303,7 +304,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         recorder = nil
         if !apply { app?.registerHotKey() }
         hotKeyButton?.title = Prefs.hotKeyLabel
-        hotKeyNote?.stringValue = "点左边的按钮，再按下想用的组合键（要带 ⌃ ⌥ ⌘ 里至少一个）。"
+        hotKeyNote?.stringValue = Self.hotKeyHelp
         hotKeyNote?.textColor = .secondaryLabelColor
     }
 
@@ -338,8 +339,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     @objc private func chooseMic(_ p: NSPopUpButton) { Prefs.micUID = p.selectedItem?.representedObject as? String }
     @objc private func pauseChanged(_ s: NSSlider) {
         Prefs.silenceMs = Int((s.doubleValue * 10).rounded()) * 100
-        pauseLabel?.stringValue = String(format: "%.1f 秒", Double(Prefs.silenceMs) / 1000)
+        pauseLabel?.stringValue = Self.pauseText
     }
+    private static var pauseText: String { String(format: "%.1f 秒", Double(Prefs.silenceMs) / 1000) }
     @objc private func chooseCorrector(_ p: NSPopUpButton) {
         app?.setCorrector((p.selectedItem?.representedObject as? String).flatMap(Corrector.init))
         rebuild()
@@ -351,6 +353,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     @objc private func openTranscribe() { app?.openTranscribe() }
     @objc private func openGitHub() { NSWorkspace.shared.open(URL(string: "https://github.com/HideInSky")!) }
     @objc private func openLog() { NSWorkspace.shared.open(Config.logURL) }
+    @objc private func openRecordings() { RecordingsWindow.shared.show() }
+    @objc private func toggleRecordings(_ sender: NSButton) { Prefs.saveRecordings = sender.state == .on }
     @objc private func openFolder() {
         try? FileManager.default.createDirectory(atPath: Config.modelsDir, withIntermediateDirectories: true)
         NSWorkspace.shared.open(URL(fileURLWithPath: Config.modelsDir))
